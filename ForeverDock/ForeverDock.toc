@@ -1,0 +1,48 @@
+## Interface: 16001
+## Title: ForeverDock
+## Notes: Standalone dock with secure action buttons. /fd for controls.
+## Version: 2.0.111
+## SavedVariablesPerCharacter: ForeverDockDB, ForeverDockProfiles, ForeverDockChatDestination
+## OptionalDeps: Chattynator, Questie, Leatrix_Plus
+
+Bootstrap.lua
+NativeAnchors.lua
+Layout.lua
+CombatRows.lua
+Theme.lua
+Appearance.lua
+Defaults.lua
+Libs\Includes.xml
+ActionButtons.lua
+SpellRanks.lua
+StockBars.lua
+Bars.lua
+TimerVisibility.lua
+NativeClassBar.lua
+ClassControls.lua
+PartyBearing.lua
+PartyCompass.lua
+NativeStatus.lua
+Player.lua
+Portrait.lua
+Status.lua
+QuestRoutes.lua
+Panels.lua
+CompactChatView.lua
+CompactChat.lua
+ChatFormat.lua
+ChatControls.lua
+ChatDestination.lua
+Chat.lua
+MinimapLaunchers.lua
+MinimapLayout.lua
+Minimap.lua
+ObjectiveSkin.lua
+WindowSkins.lua
+MeterSizing.lua
+Controls.lua
+Options.lua
+TooltipCard.lua
+Tooltip.lua
+EditModePreview.lua
+Core.lua

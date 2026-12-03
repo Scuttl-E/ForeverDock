@@ -1,0 +1,8 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+    <Script file="LibStub.lua"/>
+    <Script file="CallbackHandler-1.0.lua"/>
+    <!-- LibButtonGlow minor 11 from the author's Bartender4 4.19.1 release. -->
+    <Script file="LibButtonGlow-1.0.lua"/>
+    <!-- Nevcairiel/LibActionButton-1.0, commit 43267bb2c389f0021b3e70e8cf5d22f7c1306ecb. -->
+    <Script file="LibActionButton-1.0.lua"/>
+</Ui>

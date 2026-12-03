@@ -1,0 +1,6 @@
+<Bindings>
+    <Binding name="CLICK ForeverDockMenuShortcut:LeftButton" category="ForeverDock" runOnUp="true"/>
+    <Binding name="CLICK ForeverDockOptionsShortcut:LeftButton" category="ForeverDock" runOnUp="true"/>
+    <Binding name="CLICK ForeverDockMountShortcut:LeftButton" category="ForeverDock" runOnUp="true"/>
+    <Binding name="CLICK ForeverDockBagsShortcut:LeftButton" category="ForeverDock" runOnUp="true"/>
+</Bindings>
