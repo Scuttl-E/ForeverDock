@@ -65,3 +65,23 @@ Choose your theme in Quick setup.
 ## License
 
 Original ForeverDock material uses the BSD 3-Clause license. The bundled libraries retain their own terms. [License and library credits](ForeverDock/LICENSE.txt)
+
+## Commands and shortcuts
+
+Type these commands in WoW chat. To switch the dock on or off, leave combat and close Edit Mode first.
+
+| Command | What it does |
+| --- | --- |
+| `/fd` | Opens or closes Quick setup when the dock is active. Turns the dock on if it’s off. |
+| `/fd options` | Opens or closes Quick setup on the active dock. |
+| `/fd on` | Turns the dock back on. |
+| `/fd off` or `/fdo` | Restores the normal UI for this session. ForeverDock comes back after a reload. |
+| `/fd status` | Prints the version, whether the dock is active, and the last error if one was recorded. |
+| `/fd gap` | Shows the current gap in the centre of each action row. |
+| `/fd gap upper 1` or `/fd gap lower 0.5` | Sets that row’s centre gap in button widths. Use a number from 0 to 2. `/fd gap 1` is shorthand for the lower row. |
+| `/fd reset` | Resets the **Offensive bar** layout to two rows of six, clears its custom spacing and offsets, and resets its opacity rules. |
+
+- **Right-click the minimap** to open the add-on shortcuts menu.
+- **Shift-click the tracked quest** on the dock to put its link in chat.
+- **Right-click the bags button** to open the keyring when WoW’s keyring button is available and ForeverDock is managing the bag bar.
+- **Assign your own keys** for the menu, options, mount and bags buttons under **Center dock → Assign keybindings**.
