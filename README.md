@@ -2,9 +2,9 @@
 
 ForeverDock gives the action bars, chat, minimap and objective tracker in WoW: Forever a unified, customisable layout. A party tracker shows each member’s direction and distance, and a quest module keeps your current objective on the dock.
 
-**GitHub build: 0.5.0 Beta 2.** In-game testing so far has been on Paladin only.
+**GitHub build: 0.5.0 Beta 3.** In-game testing so far has been on Paladin only.
 
-**Installation:** Copy the [ForeverDock folder](ForeverDock) into `World of Warcraft/_forever_/Interface/AddOns/` so that `ForeverDock.toc` sits directly inside `AddOns/ForeverDock/`. Open Quick setup in game with `/fd`.
+**Installation:** Install [ForeverDock on CurseForge](https://www.curseforge.com/wow/addons/foreverdock). For a manual install, place the folder containing `ForeverDock.toc` in `World of Warcraft/_forever_/Interface/AddOns/` and name it `ForeverDock`. Open Quick setup in game with `/fd`.
 
 ## Player HUD
 
@@ -64,7 +64,7 @@ Choose your theme in Quick setup.
 
 ## License
 
-Original ForeverDock material uses the BSD 3-Clause license. The bundled libraries retain their own terms. [License and library credits](ForeverDock/LICENSE.txt)
+Original ForeverDock material uses the BSD 3-Clause license. The bundled libraries retain their own terms. [License and library credits](LICENSE.txt)
 
 ## Commands and shortcuts
 
