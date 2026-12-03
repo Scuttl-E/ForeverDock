@@ -2,7 +2,7 @@
 
 ForeverDock gives the action bars, chat, minimap and objective tracker in WoW: Forever a unified, customisable layout. A party tracker shows each member’s direction and distance, and a quest module keeps your current objective on the dock.
 
-**GitHub build: 0.5.0 Beta 1.** In-game testing so far has been on Paladin only.
+**GitHub build: 0.5.0 Beta 2.** In-game testing so far has been on Paladin only.
 
 **Installation:** Copy the [ForeverDock folder](ForeverDock) into `World of Warcraft/_forever_/Interface/AddOns/` so that `ForeverDock.toc` sits directly inside `AddOns/ForeverDock/`. Open Quick setup in game with `/fd`.
 

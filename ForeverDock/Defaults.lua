@@ -10,8 +10,8 @@ local layout = {
     centerBattleOnEnemy = false,
     centerHoverTiming = { reveal = 0, hold = 0.5, tuck = 0.25 },
 
-    offenseBarEnabled = true,
-    healingBarEnabled = true,
+    offenseBarEnabled = false,
+    healingBarEnabled = false,
     floatingDisplay = "targets",
     combatXOffset = -24,
     combatOffset = 8,
@@ -36,5 +36,8 @@ function Dock.Defaults.New()
     for _, group in ipairs(Dock.Appearance.Groups) do
         settings.appearance[group.key] = { base = 100, rules = {} }
     end
+    local chat = settings.appearance.chat
+    chat.idleMode = "compact"
+    chat.rules[1] = { condition = "messages", opacity = 100 }
     return settings
 end

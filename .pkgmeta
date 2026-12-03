@@ -1,0 +1,6 @@
+package-as: ForeverDock-Source
+move-folders:
+  ForeverDock-Source/ForeverDock: ForeverDock
+ignore:
+  - docs
+  - README.md
