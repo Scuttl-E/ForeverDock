@@ -11,8 +11,8 @@ local leatrixOwns = C_AddOns.IsAddOnLoaded("Leatrix_Plus") and LeaPlusDB and Lea
 
 function Map:Hint()
     if leatrixOwns then return "Turn off Enhance minimap in /ltp, then reload to let ForeverDock take over." end
-    if active then return "Right-click the map for the add-on menu." end
-    return "Turn on to use the square map and customise its header."
+    if active then return "Right-click the minimap to open your add-on shortcuts." end
+    return "Turn on the ForeverDock minimap to use its right-click add-on menu."
 end
 
 local function SquareShape() return "SQUARE" end

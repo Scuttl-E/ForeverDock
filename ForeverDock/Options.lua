@@ -673,14 +673,15 @@ end
 local function BuildMinimapPage(page, groups)
     Label(page, "Use ForeverDock minimap", 14, 43, 146)
     AddSkinToggle(page, "minimap", 164, 42, 85)
-    minimapHint = Label(page, "", 14, 70, 408)
-    Divider(page, 99)
-    AddAppearanceHeading(page, 111)
-    AddAppearanceRow(page, groups.minimap, 137)
+    Label(page, "Add-on shortcuts", 14, 70, 180, "GameFontNormal")
+    minimapHint = Label(page, "", 14, 89, 408)
+    Divider(page, 118)
+    AddAppearanceHeading(page, 130)
+    AddAppearanceRow(page, groups.minimap, 156)
     local owner = page
     page = AfterAppearance(page, "minimap")
-    Divider(page, 190)
-    local sizingY = 201
+    Divider(page, 209)
+    local sizingY = 220
     Label(page, "Map size and position", 14, sizingY, 180, "GameFontNormal")
     Label(page, "Shift-click + or − for a larger step.", 197, sizingY, 225)
     Label(page, "Header", 14, sizingY + 4 * 26, 180, "GameFontNormal")

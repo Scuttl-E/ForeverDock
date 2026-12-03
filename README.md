@@ -44,6 +44,12 @@ The close-up shows the arrows, names and distances on either side of the portrai
 
 [![Close-up of the party members’ directional arrows and distances](docs/images/party-tracker-detail.png)](docs/images/party-tracker-detail.png)
 
+## Minimap add-on shortcuts
+
+Right-click the ForeverDock minimap to open your add-on shortcuts. The menu brings together WoW’s add-on menu entries and supported minimap buttons, so you can select an add-on such as Questie or Baganator from one place.
+
+[![The ForeverDock minimap in Astranaar with the add-on shortcuts menu open below it](docs/images/minimap-addons.png)](docs/images/minimap-addons.png)
+
 ## Quick setup
 
 Type `/fd` to choose components, assign action bars and save named profiles. Select **Upgrade spell ranks** to replace lower-rank spells on your bars with the highest ranks you’ve learned. Each change is listed in chat. You can also resize the minimap and damage meter and use themed tooltips.
