@@ -385,7 +385,7 @@ local function Apply(requireCompleteLayout)
         if not controlsPlaced then error(controlsError or "The class controls could not be placed.", 0) end
         Dock.PartyCompass:Apply(layout, settings)
         Dock.Player:Apply(layout)
-        Dock.Portrait:Apply(layout.portrait)
+        Dock.Portrait:Apply(layout.portrait, layout.hunterPet)
         Dock.QuestRoutes.SyncTrackerProvider()
         Dock.Panels:Apply(layout, profile)
         local chatEnabled = Dock.Layout.Managed(settings, "chat")
@@ -733,6 +733,16 @@ end
 function Dock:SetClassControlsMode(mode)
     if (mode ~= "auto" and mode ~= "native") or not CanAdjust() then return false end
     return ApplySettings(settings, { classControlsMode = mode })
+end
+
+function Dock:SetCompanionPlacement(key, field, value)
+    if key ~= "petCommands" and key ~= "hunterPet" then return false end
+    if not CanAdjust() then return false end
+    if field == "reset" then
+        return ApplySettings(settings, { [key .. "Scale"] = 100, [key .. "X"] = 0, [key .. "Y"] = 0 })
+    end
+    if field ~= "Scale" and field ~= "X" and field ~= "Y" then return false end
+    return ApplySettings(settings, { [key .. field] = value })
 end
 
 function Dock:SetPartyCompassEnabled(enabled)

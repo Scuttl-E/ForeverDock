@@ -23,7 +23,7 @@ local function CreateHolders(menu)
     SecureUnitButton_OnLoad(button, "player", menu)
 end
 
-function Portrait:Apply(rect)
+function Portrait:Apply(rect, petRect)
     if InCombatLockdown() then return end
     local frame = PlayerFrame
     if not (rect and frame and frame.GetAttribute and frame.SetParent and SecureUnitButton_OnLoad) then return end
@@ -48,11 +48,15 @@ function Portrait:Apply(rect)
     player.portrait:SetFrameLevel(math.max(player.health:GetFrameLevel(), player.mana:GetFrameLevel()) + 4)
     player.portrait.namePlate:SetFrameLevel(player.portrait:GetFrameLevel() + 1)
     button:SetFrameLevel(player.portrait.namePlate:GetFrameLevel() + 1)
+    if petRect and select(2, UnitClass("player")) == "HUNTER" then
+        Dock.HunterCompanions:Apply(hudHolder, petRect, player.portrait)
+    end
 end
 
 function Portrait:Relinquish()
     if not stockFrame then return true end
     if InCombatLockdown() then return nil, "The player portrait can be restored when combat ends." end
+    if Dock.HunterCompanions then Dock.HunterCompanions:Relinquish() end
     if stockFrame:GetParent() == stockHolder then stockFrame:SetParent(stockParent) end
     for _, name in ipairs(hudFrames) do Dock.Player[name]:SetParent(Dock.Canvas) end
     UnregisterStateDriver(stockHolder, "visibility")

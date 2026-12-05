@@ -449,9 +449,22 @@ local function Compute(width, height, settings)
     local auraX = centerX + portraitClearance
     local auraWidth = min(Size(204), max(1, floor(layout.warhorse.x - auraX - Size(8))))
     layout.auras = Rect(auraX, actionTop, auraWidth, meterBaseY - actionTop - Size(1))
-    -- The ten pet commands fit above the power meter, clear of the portrait and floating grids.
+    -- Reserve the party lane even when solo, including the largest party badge.
+    local companionY = layout.upperDeck.y + layout.upperDeck.height + Size(32)
+    local function CompanionRect(key, x, w, h)
+        local percent = CombatInteger(settings[key .. "Scale"], 50, 200, 100)
+        local factor = percent / 100
+        w, h = w * factor, h * factor
+        local dx = AxisOffset(settings[key .. "X"], x, 0, w, 0, width)
+        local dy = AxisOffset(settings[key .. "Y"], companionY, 0, h,
+            -min(0, combatShift, travelShift), height - max(0, combatShift, travelShift))
+        local rect = Rect(x + dx.current, companionY + dy.current, w, h)
+        rect.offsetX, rect.offsetY, rect.percent = dx, dy, percent
+        return rect
+    end
     local wideWidth = min(Size(342), actionRight - auraX - Size(8))
-    layout.wideClassControls = Rect(auraX, layout.mana.y + layout.mana.height + Size(3), wideWidth, Size(26))
+    layout.wideClassControls = CompanionRect("petCommands", auraX, wideWidth, Size(26))
+    layout.hunterPet = CompanionRect("hunterPet", layout.health.x, Size(146), Size(26))
 
     -- Keep the tracker, compact chat and tooltip space independent of the center row count.
     local infoBottom = floor(centerBottom + 3 + (fullTop - centerBottom - 3) * 4 / 135 + 0.5)

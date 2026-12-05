@@ -97,7 +97,7 @@ function CombatRows:Prepare(layout, settings)
     local shift = layout.actions.combatGrowth
     local shoulder = OffsetAnchor(1, shift, layout.actions.travelGrowth)
     layout.actions.trayTopAnchor = shoulder
-    for _, key in ipairs({ "upperDeck", "portrait", "health", "mana", "cast", "auras", "wideClassControls",
+    for _, key in ipairs({ "upperDeck", "portrait", "health", "mana", "cast", "auras", "wideClassControls", "hunterPet",
         "menu", "options", "warhorse", "bags" }) do
         local rect = layout[key]
         rect.rowAnchor, rect.combatShift, rect.travelShift = shoulder, shift, layout.actions.travelGrowth

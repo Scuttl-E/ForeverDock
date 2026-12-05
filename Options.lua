@@ -605,6 +605,58 @@ local function BuildPartyPage(page)
     return 250
 end
 
+function Options:BuildPetControls(page)
+    local rows = {}
+    local y = 45
+    local function AddGroup(title, key, layoutKey)
+        Label(page, title, 14, y, 215, "GameFontNormal")
+        local reset = Button(page, "Reset placement", 256, y - 2, 140, function()
+            Dock:SetCompanionPlacement(key, "reset")
+        end)
+        y = y + 32
+        for _, entry in ipairs({ {"Scale", "Size"}, {"X", "Horizontal offset"}, {"Y", "Vertical offset"} }) do
+            local field = entry[1]
+            Label(page, entry[2], 14, y + 1, 174)
+            local function Bounds()
+                local rect = currentLayout and currentLayout[layoutKey]
+                if not rect then return 0, 0, 0 end
+                if field == "Scale" then return rect.percent, 50, 200 end
+                local axis = rect["offset" .. field]
+                return axis.current, axis.minimum, axis.maximum
+            end
+            local counter = Counter(page, 195, y, 115, function(direction)
+                local value, low, high = Bounds()
+                local step = field == "Scale" and 5 or (IsShiftKeyDown() and 20 or 1)
+                Dock:SetCompanionPlacement(key, field, math.max(low, math.min(high, value + step * direction)))
+            end)
+            rows[#rows + 1] = function()
+                local editable = Dock:CanEditFloatingOpacity() and
+                    (key ~= "petCommands" or settings.classControlsMode ~= "native")
+                local value, low, high = Bounds()
+                local display = field == "Scale" and (value .. "%") or ("%+d"):format(value)
+                SetCounter(counter, display, editable and value > low, editable and value < high)
+                reset:SetEnabled(editable)
+            end
+            y = y + 27
+        end
+        y = y + 12
+    end
+    if select(2, UnitClass("player")) == "HUNTER" then
+        AddGroup("Pet portrait and health", "hunterPet", "hunterPet")
+        Divider(page, y)
+        y = y + 13
+    end
+    AddGroup("Pet command bar", "petCommands", "wideClassControls")
+    Label(page, "Positive offsets move right or up. Shift-click to move 20 at a time.", 14, y, 408)
+    local hint = Label(page, "Choose On the dock under Center dock → Class controls to move the command bar.", 14, y + 35, 400)
+    hint:SetHeight(38)
+    self.RefreshPetControls = function()
+        for _, refresh in ipairs(rows) do refresh() end
+        hint:SetShown(settings.classControlsMode == "native")
+    end
+    return y + 78
+end
+
 local function BuildMeterPage(page, groups)
     Label(page, "Use dock theme", 14, 43, 146)
     AddSkinToggle(page, "meter", 164, 42, 85)
@@ -2095,6 +2147,10 @@ local function CreatePageScroll()
 end
 
 local function Build()
+    local _, class = UnitClass("player")
+    if class == "HUNTER" or class == "WARLOCK" then
+        table.insert(sections[1], { "companions", "Pet controls" })
+    end
     panel = CreateFrame("Frame", nil, Dock.Canvas)
     panel:Hide()
     panel:SetFrameStrata("DIALOG")
@@ -2170,6 +2226,7 @@ local function Build()
     BuildCenterPage(pages.center.frame, groups)
     BuildDockedSection(pages.center.frame)
     pages.party.height = BuildPartyPage(pages.party.frame)
+    if pages.companions then pages.companions.height = Options:BuildPetControls(pages.companions.frame) end
     pages.minimap.height = BuildMinimapPage(pages.minimap.body, groups)
     pages.meter.height = BuildMeterPage(pages.meter.body, groups)
     pages.tooltips.height = BuildTooltipPage(pages.tooltips.body)
@@ -2184,7 +2241,7 @@ local function Build()
     panel:RegisterEvent("PLAYER_REGEN_DISABLED")
     panel:SetScript("OnEvent", function(self, event)
         if event == "PLAYER_REGEN_DISABLED" then Dock.Bars:SetEditingRole(nil) end
-        if self:IsShown() and (activePage == "combat" or activePage == "quick" or activePage == "center" or activePage == "objective" or activePage == "tracker") then Options:Refresh(settings) end
+        if self:IsShown() and (activePage == "combat" or activePage == "quick" or activePage == "center" or activePage == "objective" or activePage == "tracker" or activePage == "companions") then Options:Refresh(settings) end
     end)
     SetPage("quick")
 end
@@ -2389,6 +2446,7 @@ function Options:Refresh(currentSettings, rect, layout)
     if layout then currentLayout = layout end
     if not panel then return end
 
+    if self.RefreshPetControls then self.RefreshPetControls() end
     for key, section in pairs(pages) do
         if section.toggle then
             local on = Dock.Layout.Managed(settings, key)

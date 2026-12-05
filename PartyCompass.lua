@@ -103,9 +103,6 @@ local function PlaceTabs()
     local height, gap = 18 * scale, 5 * scale
     local portraitGap = 8 * scale
     local y = deck.y + deck.height - 4 * scale
-    local pet = layout.wideClassControls
-    local petTop = pet and Dock.ClassControls.area == pet and pet.y + pet.height
-    local rightY = petTop and petTop + 2 * scale or y
     for index, tab in ipairs(tabs) do
         if index <= count then
             local onLeft = index % 2 == 1
@@ -116,15 +113,13 @@ local function PlaceTabs()
             local offset = index > 2 and width + gap or 0
             local x = onLeft and (meter.x + meter.width - portraitGap - width - offset)
                 or (meter.x + portraitGap + offset)
-            local slotY = onLeft and y or rightY
-            tab.slotBounds = { rowAnchor = deck.rowAnchor, x = x, y = slotY, width = width, height = height }
+            tab.slotBounds = { rowAnchor = deck.rowAnchor, x = x, y = y, width = width, height = height }
             local contentScale = math.min(scale, width / minimumBadgeWidth)
             tab.contentScale = contentScale
             local ringSize = ringDiameter * contentScale
             -- Even facing down at the largest setting, the needle can only graze the trim.
             local lowerEdge = meter.y + meter.height - meter.height * 0.04
-            if not onLeft and petTop then lowerEdge = petTop + 0.5 * contentScale end
-            local centerY = math.max(height / 2 - 2.5 * contentScale, lowerEdge - slotY + arrowReach * contentScale)
+            local centerY = math.max(height / 2 - 2.5 * contentScale, lowerEdge - y + arrowReach * contentScale)
             tab.ring:SetSize(ringSize, ringSize)
             tab.ring:ClearAllPoints()
             tab.ring:SetPoint("CENTER", tab, "BOTTOMLEFT", ringSize / 2, centerY)
