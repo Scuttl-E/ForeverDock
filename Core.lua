@@ -1,6 +1,7 @@
 local addonName, Dock = ...
 local active, applied, pending, editMode = false, false, false, false
 local enteredWorld, applyQueued = false, false
+local enablePartyCompassPending
 local settings
 local defaultLayout = Dock.Defaults.Layout
 local recovery = CreateFrame("Frame")
@@ -355,6 +356,10 @@ local function Apply(requireCompleteLayout)
         return false
     end
     pending = false
+    if enablePartyCompassPending then
+        settings.partyCompassEnabled = true
+        enablePartyCompassPending = nil
+    end
     local previousStorage = settings.floatingStorage
     local ok, failure = pcall(function()
         Dock.UpdateCanvas()
@@ -385,7 +390,7 @@ local function Apply(requireCompleteLayout)
         if not controlsPlaced then error(controlsError or "The class controls could not be placed.", 0) end
         Dock.PartyCompass:Apply(layout, settings)
         Dock.Player:Apply(layout)
-        Dock.Portrait:Apply(layout.portrait, layout.hunterPet)
+        Dock.Portrait:Apply(layout.portrait, layout)
         Dock.QuestRoutes.SyncTrackerProvider()
         Dock.Panels:Apply(layout, profile)
         local chatEnabled = Dock.Layout.Managed(settings, "chat")
@@ -747,7 +752,30 @@ end
 
 function Dock:SetPartyCompassEnabled(enabled)
     if not active or not applied then return false end
-    settings.partyCompassEnabled = enabled == true
+    enabled = enabled == true
+    local _, class = UnitClass("player")
+    if class == "HUNTER" or class == "WARLOCK" then
+        enablePartyCompassPending = nil
+        if self:CanEditFloatingOpacity() then
+            return ApplySettings(settings, { partyCompassEnabled = enabled })
+        end
+        -- The party badges can hide immediately. Showing them waits until
+        -- the protected pet controls can be moved out of their space.
+        if enabled then
+            if settings.partyCompassEnabled == false then
+                enablePartyCompassPending = true
+                Print("Party tracker will turn on after combat.")
+            end
+        else
+            settings.partyCompassEnabled = false
+            Dock.PartyCompass:RefreshTheme()
+        end
+        pending = true
+        QueueApply()
+        Dock.Options:Refresh(settings)
+        return true
+    end
+    settings.partyCompassEnabled = enabled
     Dock.PartyCompass:RefreshTheme()
     Dock.Options:Refresh(settings)
     return true

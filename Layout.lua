@@ -4,6 +4,7 @@ local ceil, floor, min, max = math.ceil, math.floor, math.min, math.max
 local defaultCenterGap = 0.5
 local defaultUpperCenterGap = 0
 local defaultIconSize, defaultPadding = 85, 3
+local minimumTooltipWidth, raisedTooltipWidth = 180, 260
 local maxFloatingButtons = 14
 local extensionEdges = { left = true, right = true, top = true, bottom = true }
 local dockedBars = {
@@ -356,7 +357,6 @@ local function Compute(width, height, settings)
     -- leaves the same visible gap on both sides.
     local availableWidth = sideWidth - 2 * padding - tooltipGap
     local trackerWidth = floor(availableWidth * trackerShare + 0.5)
-    local tooltipWidth = availableWidth - trackerWidth
     local trackerPadding = Size(7)
     local infoWidth = min(Size(180), padding + trackerWidth)
     local layout = {
@@ -451,20 +451,37 @@ local function Compute(width, height, settings)
     layout.auras = Rect(auraX, actionTop, auraWidth, meterBaseY - actionTop - Size(1))
     -- Reserve the party lane even when solo, including the largest party badge.
     local companionY = layout.upperDeck.y + layout.upperDeck.height + Size(32)
-    local function CompanionRect(key, x, w, h)
+    local function CompanionRect(key, x, w, h, auraRise)
         local percent = CombatInteger(settings[key .. "Scale"], 50, 200, 100)
         local factor = percent / 100
         w, h = w * factor, h * factor
         local dx = AxisOffset(settings[key .. "X"], x, 0, w, 0, width)
-        local dy = AxisOffset(settings[key .. "Y"], companionY, 0, h,
-            -min(0, combatShift, travelShift), height - max(0, combatShift, travelShift))
-        local rect = Rect(x + dx.current, companionY + dy.current, w, h)
+        local left = x + dx.current
+        local topInset = auraRise and h * auraRise / 26 or 0
+        local bottom, top = -min(0, combatShift, travelShift), height - max(0, combatShift, travelShift)
+        local requestedY = settings[key .. "Y"]
+        local dy = AxisOffset(requestedY, companionY, 0, h + topInset, bottom, top)
+        -- Keep room for all four markers, even before a party forms.
+        local function CrossesMeter(meter)
+            return left < meter.x + meter.width + Size(2) and left + w > meter.x - Size(2)
+        end
+        local belowMarkers = meterY + plateHeight - Size(3)
+        local overlapsMarkers = settings.partyCompassEnabled ~= false and dy.current < 0
+            and companionY + dy.current + h + topInset > belowMarkers
+            and (CrossesMeter(layout.health) or CrossesMeter(layout.mana))
+        if overlapsMarkers then
+            dy.current = 0
+        end
+        local rect = Rect(left, companionY + dy.current, w, h)
         rect.offsetX, rect.offsetY, rect.percent = dx, dy, percent
+        rect.overlapsPartyMarkers = overlapsMarkers
         return rect
     end
     local wideWidth = min(Size(342), actionRight - auraX - Size(8))
     layout.wideClassControls = CompanionRect("petCommands", auraX, wideWidth, Size(26))
-    layout.hunterPet = CompanionRect("hunterPet", layout.health.x, Size(146), Size(26))
+    layout.hunterPet = CompanionRect("hunterPet", layout.health.x, Size(146), Size(26), 22)
+    layout.activeTotems = Rect(auraX, companionY, 4 * Size(26) + 3 * Size(4), Size(26))
+    layout.activeTotems.gap = Size(4)
 
     -- Keep the tracker, compact chat and tooltip space independent of the center row count.
     local infoBottom = floor(centerBottom + 3 + (fullTop - centerBottom - 3) * 4 / 135 + 0.5)
@@ -490,12 +507,36 @@ local function Compute(width, height, settings)
         end
         layout.quest = Rect(innerX, trackerBottom, innerWidth, innerY + innerHeight - trackerBottom)
     end
-    if tooltipWidth > 0 then
-        local tooltipHeight = min(infoHeight, 180)
-        local tooltipX = trackerAtEdge and actionRight or width - padding - tooltipWidth
-        layout.tooltip = Rect(tooltipX, infoBottom, tooltipWidth, tooltipHeight)
-        layout.tooltip.maxHeight = min(tooltipHeight * 1.5, height - infoBottom - padding)
+    -- Use the actual free space on either side of the positioned tracker.
+    local left, right = actionRight, width - padding
+    local trackerOn = Managed(settings, "tracker")
+    if trackerOn then
+        local before = min(right, layout.info.x - tooltipGap)
+        local after = max(left, layout.info.x + infoWidth + tooltipGap)
+        local preferredWidth = max(minimumTooltipWidth, availableWidth - trackerWidth)
+        if before - left > right - after then
+            right = min(before, left + preferredWidth)
+        else
+            left = max(after, right - preferredWidth)
+        end
     end
+    local tooltipY, tooltipHeight = infoBottom, min(infoHeight, 180)
+    local aboveTracker = trackerOn and right - left < minimumTooltipWidth
+    if right - left < minimumTooltipWidth then
+        local w = min(raisedTooltipWidth, width - 2 * padding)
+        if aboveTracker then
+            right = max(w, min(width, layout.info.x + infoWidth))
+            tooltipY = layout.info.y + infoHeight + tooltipGap
+        else
+            right = actionRight
+            tooltipY = fullTop + (companionY - actionTop) + Size(26) + tooltipGap
+        end
+        left = right - w
+        tooltipY = min(tooltipY, height - padding - tooltipHeight)
+    end
+    layout.tooltip = Rect(left, tooltipY, right - left, tooltipHeight)
+    layout.tooltip.aboveTracker = aboveTracker
+    layout.tooltip.maxHeight = min(tooltipHeight * 1.5, height - tooltipY - padding)
 
     local hudTop = max(layout.portrait.y + portraitHeight, layout.upperDeck.y + layout.upperDeck.height)
     if RoleEnabled(settings, "offense") then

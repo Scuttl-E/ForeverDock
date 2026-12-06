@@ -1,6 +1,7 @@
-## 0.5.0 Beta 4
+## 0.5.0 Beta 5
 
-- Hunters can see their summoned pet’s portrait, name and health above the player health bar, both in and out of combat.
-- Active hunter hawks appear on the upper corners of the player portrait, each with its own countdown.
-- Hunter and warlock pet commands sit above the mana bar. Open **Pet controls** in `/fd` to move or resize the command bar. Hunters can adjust the pet health frame separately.
-- All four party tracker markers now line up beside the portrait. Joining or leaving a party keeps the pet controls in their chosen positions.
+- Warlocks can see their summoned demon’s portrait and health. Hunters and Warlocks now see pet resources and buffs or debuffs on the movable pet frame.
+- Shamans can see active totem icons and countdowns above the mana side of the dock.
+- Pet frames and command bars stay clear of party markers. Turning Party tracker off frees that space. Turning it back on lifts overlapping pet controls above the markers and preserves your chosen offsets.
+- Tooltips move above the Quest tracker module when the gap beside the centre dock is too narrow. They draw in front of the open objective tracker. Turning off the module frees room beside the dock.
+- Docked action bar icon count, size and spacing are always visible in **Center dock** settings.

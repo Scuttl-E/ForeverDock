@@ -218,7 +218,7 @@ local function Render(lines, rect, compact, nativeScale)
     return true
 end
 
-function Card:Refresh(tip, rect, dockSkin, needsWrap, compact, nativeScale)
+function Card:Refresh(tip, rect, dockSkin, needsWrap, compact, nativeScale, aboveTracker)
     if rect.width <= 50 or rect.height <= 25 then return false end
     local lines, clipped = ReadTooltip(tip, dockSkin, nativeScale ~= nil)
     if not lines or not (needsWrap or clipped) then return false end
@@ -240,7 +240,9 @@ function Card:Refresh(tip, rect, dockSkin, needsWrap, compact, nativeScale)
         end
         snapshot, self.compact, self.nativeScale = lines, compact, nativeScale
     end
-    if not frame:IsShown() then frame:Show() end
+    local wasShown = frame:IsShown()
+    if not wasShown then frame:Show() end
+    if aboveTracker and (before ~= rect or not wasShown) then frame:Raise() end
     return true, compact
 end
 

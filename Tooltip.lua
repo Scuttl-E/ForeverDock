@@ -8,6 +8,7 @@ local slot, worldSlot, unitSlot, current
 local skins, observed = {}, {}
 local fadedHealthBar, savedHealthAlpha
 local savedScale, appliedScale
+local priorStrata, priorLevel, raisedLevel
 local preferences, nativeSuppressed
 local nativeAlphas = setmetatable({}, { __mode = "k" })
 local unitLeftInset, unitBottomInset = 8, 17
@@ -293,9 +294,25 @@ local function FitNative(tip, factor)
     appliedScale = IsPositiveNumber(actualScale) and actualScale or nextScale
 end
 
+-- Some tracker providers allow their own window to use the tooltip strata.
+-- Raise the docked tooltip once and give its original layer back on handoff.
+local function SetTrackerLayer(tip, raised)
+    if raised and not priorStrata then
+        priorStrata, priorLevel = tip:GetFrameStrata(), tip:GetFrameLevel()
+        if priorStrata ~= "TOOLTIP" then tip:SetFrameStrata("TOOLTIP") end
+        tip:Raise()
+        raisedLevel = tip:GetFrameLevel()
+    elseif not raised and priorStrata then
+        if tip:GetFrameLevel() == raisedLevel then tip:SetFrameLevel(priorLevel) end
+        if priorStrata ~= "TOOLTIP" and tip:GetFrameStrata() == "TOOLTIP" then tip:SetFrameStrata(priorStrata) end
+        priorStrata, priorLevel, raisedLevel = nil, nil, nil
+    end
+end
+
 local function ClearTracking(tip, fadeCard)
     pcall(fadeCard and Card.FadeOut or Card.Hide, Card)
     pcall(RestoreNativeScale)
+    pcall(SetTrackerLayer, tip, false)
     pcall(RestoreSkin)
     pcall(RestoreHealthBar)
     pcall(RevealNative, tip)
@@ -359,6 +376,7 @@ local function UpdateTooltip(tip)
 
     if IsComparisonShown() then
         Card:Hide()
+        SetTrackerLayer(tip, false)
         current.card, current.dirty = nil, true
         pcall(RestoreNativeScale)
         if Dock.WindowSkins:IsEnabled("tooltips") then ShowSkin(tip) else RestoreSkin(tip) end
@@ -382,12 +400,13 @@ local function UpdateTooltip(tip)
             local wrappingRect = world and (destination == unitPoint and unitSlot or worldSlot) or slot
             if (not world or (exceedsBase and ratio)) and (nativeSuppressed or IsPositiveNumber(ApplyNativeAlpha(tip))) then
                 local ok, visible, compact = pcall(Card.Refresh, Card, tip, wrappingRect, skins[tip] and skins[tip].frame,
-                    current.wrapped or exceedsBase, world or current.compact, world and ratio or nil)
+                    current.wrapped or exceedsBase, world or current.compact, world and ratio or nil, slot.aboveTracker)
                 current.card = ok and visible and SuppressNative(tip)
                 if current.card then current.wrapped, current.compact = true, compact end
             end
         end
         if current.card then
+            SetTrackerLayer(tip, false)
             ApplyNativeAlpha(tip)
             RestoreSkin()
             pcall(RestoreNativeScale)
@@ -398,6 +417,7 @@ local function UpdateTooltip(tip)
             return
         end
         Card:Hide()
+        SetTrackerLayer(tip, slot.aboveTracker)
         -- Restricted quest rows and embedded widgets stay native and can
         -- extend left across the tracker at their original text size.
         if not world then FitNative(tip, factor) end

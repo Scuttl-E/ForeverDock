@@ -641,20 +641,26 @@ function Options:BuildPetControls(page)
         end
         y = y + 12
     end
-    if select(2, UnitClass("player")) == "HUNTER" then
-        AddGroup("Pet portrait and health", "hunterPet", "hunterPet")
-        Divider(page, y)
-        y = y + 13
-    end
+    AddGroup("Pet portrait and bars", "hunterPet", "hunterPet")
+    Divider(page, y)
+    y = y + 13
     AddGroup("Pet command bar", "petCommands", "wideClassControls")
     Label(page, "Positive offsets move right or up. Shift-click to move 20 at a time.", 14, y, 408)
-    local hint = Label(page, "Choose On the dock under Center dock → Class controls to move the command bar.", 14, y + 35, 400)
+    local placementHint = Label(page, "", 14, y + 28, 408)
+    placementHint:SetHeight(34)
+    local hint = Label(page, "Choose On the dock under Center dock → Class controls to move the command bar.", 14, y + 65, 400)
     hint:SetHeight(38)
     self.RefreshPetControls = function()
         for _, refresh in ipairs(rows) do refresh() end
+        local pet = currentLayout and currentLayout.hunterPet
+        local commands = currentLayout and currentLayout.wideClassControls
+        local blocked = settings.partyCompassEnabled ~= false and
+            ((pet and pet.overlapsPartyMarkers) or (commands and commands.overlapsPartyMarkers
+                and settings.classControlsMode ~= "native"))
+        placementHint:SetText(blocked and "Party tracker is on. This position is reserved, so the pet controls sit above the markers." or "")
         hint:SetShown(settings.classControlsMode == "native")
     end
-    return y + 78
+    return y + 108
 end
 
 local function BuildMeterPage(page, groups)
@@ -1819,24 +1825,10 @@ end
 
 local function BuildDockedSection(page)
     local section = CreateFrame("Frame", nil, page)
-    local headingY, baseHeight = 9, 238
+    local baseHeight = 238
     Divider(section, 0)
-    Label(section, "Docked action bars", 14, headingY, 200, "GameFontNormal")
+    Label(section, "Docked action bars", 14, 9, 200, "GameFontNormal")
     local details = CreateFrame("Frame", nil, section)
-    local sectionHeight
-    local toggle
-    toggle = Button(section, "Show layout", 269, headingY, 153, function()
-        local expanded = not details:IsShown()
-        details:SetShown(expanded)
-        toggle:SetText(expanded and "Hide layout" or "Show layout")
-        refreshDockedSection()
-        UpdatePanelSize()
-        if expanded then
-            local scroll = pages.center.scroll
-            local sectionTop = pages.center.height + ruleEditor.height - section:GetHeight()
-            scroll:SetVerticalScroll(math.min(sectionTop, scroll:GetVerticalScrollRange()))
-        end
-    end)
     Label(section, "Choose which rows appear outside battle.", 14, 35, 408)
     local refreshRows = DockRowMenus(section, 59, 87, 162, 190)
     Label(section, "Hover over the XP strip to reveal hidden rows.", 14, 113, 408)
@@ -1871,8 +1863,7 @@ local function BuildDockedSection(page)
         AddDockedBar(details, definition, y)
         y = y + 66
     end
-    sectionHeight = y + 1
-    details:Hide()
+    local sectionHeight = y + 1
     refreshDockedSection = function()
         refreshRows()
         local hoverRows = settings.centerHoverRows
@@ -1889,7 +1880,7 @@ local function BuildDockedSection(page)
         details:ClearAllPoints()
         Place(details, section, 0, contentY, panelWidth, sectionHeight)
         local sectionY = settings.centerVisibilityMode == "unified" and 308 or 453
-        local height = contentY + (details:IsShown() and sectionHeight or 6)
+        local height = contentY + sectionHeight
         section:ClearAllPoints()
         local extra = activePage == "center" and ruleEditor and ruleEditor.height or 0
         Place(section, page, 0, sectionY + extra, panelWidth, height)
