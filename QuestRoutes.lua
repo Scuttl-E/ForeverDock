@@ -28,6 +28,8 @@ function Routes.Init(settings)
         if not valid then pref.mode = "auto" end
         if type(pref.command) ~= "string" then pref.command = "" end
     end
+    local tracker = saved.tracker
+    if type(tracker.questCommand) ~= "string" then tracker.questCommand = "" end
 end
 
 function Routes.Preference(kind)
@@ -291,4 +293,80 @@ function Routes.RunCommand(kind, command)
     end
     local ok, err = pcall(handler, args, ChatFrame1EditBox)
     if not ok then Routes.Message("The add-on command failed: " .. tostring(err)) end
+end
+
+local function OpenBlizzardQuestMenu(owner, questID)
+    if not (Menu and MenuUtil and MenuVariants and CreateAnchor and QuestUtil) then return false end
+    local menu = MenuUtil.CreateRootMenuDescription(MenuVariants.GetDefaultContextMenuMixin())
+    local function Populate(_, root)
+        root:CreateTitle(C_QuestLog.GetTitleForQuestID(questID))
+        local focused = C_SuperTrack.GetSuperTrackedQuestID() == questID
+        local trackingLabel = focused and (STOP_SUPER_TRACK_QUEST or "Stop Focusing Quest") or (SUPER_TRACK_QUEST or "Focus Quest")
+        root:CreateButton(trackingLabel, function() C_SuperTrack.SetSuperTrackedQuestID(focused and 0 or questID) end)
+        local detailsLabel = QuestUtil.IsShowingQuestDetails(questID) and OBJECTIVES_HIDE_VIEW_IN_QUESTLOG
+            or OBJECTIVES_VIEW_IN_QUESTLOG
+        root:CreateButton(detailsLabel or "View in Quest Log", function() QuestUtil.OpenQuestDetails(questID) end)
+        root:CreateButton(OBJECTIVES_SHOW_QUEST_MAP or "Show on Map", function()
+            QuestMapFrame_OpenToQuestDetails(questID)
+        end)
+        if QuestUtil.CanRemoveQuestWatch() then
+            root:CreateButton(OBJECTIVES_STOP_TRACKING or "Stop Tracking", function()
+                C_QuestLog.RemoveQuestWatch(questID)
+            end)
+        end
+        if IsInGroup() and C_QuestLog.IsPushableQuest(questID) then
+            root:CreateButton(SHARE_QUEST or "Share Quest", function() QuestUtil.ShareQuest(questID) end)
+        end
+        if InputUtil and InputUtil.IsGamepadUIEnabled() then
+            root:CreateButton(SHARE_IN_CHAT or "Link in Chat", function()
+                local link = GetQuestLink(questID)
+                if link and not ChatFrameUtil.InsertLink(link) then ChatFrameUtil.OpenChat(link) end
+            end)
+        end
+        root:CreateButton(ABANDON_QUEST_ABBREV or "Abandon", function()
+            QuestMapQuestOptions_AbandonQuest(questID)
+        end)
+    end
+    Menu.PopulateDescription(Populate, owner, menu)
+    Menu.GetManager():OpenMenu(owner, menu, CreateAnchor("BOTTOMRIGHT", owner, "TOPRIGHT", 0, 4))
+    return true
+end
+
+local function OpenQuestieQuestMenu(owner, questID)
+    local data = Routes.QuestieModule("TrackerData")
+    local trackerMenu = Routes.QuestieModule("TrackerMenu")
+    local builder = Routes.QuestieModule("QuestieMenuBuilder")
+    if not (data and type(data.GetQuest) == "function" and trackerMenu
+        and type(trackerMenu.GetMenuForQuest) == "function" and builder and type(builder.Show) == "function") then
+        return false
+    end
+    local quest = data.GetQuest(questID)
+    if not quest then return false end
+    local entries = trackerMenu:GetMenuForQuest(quest)
+    if not entries then return false end
+    builder.Show(entries, owner, "BOTTOMRIGHT", "TOPRIGHT")
+    return true
+end
+
+function Routes.OpenQuestMenu(owner, questID)
+    if (issecretvalue and issecretvalue(questID)) or type(questID) ~= "number" or questID <= 0 then return end
+    if InCombatLockdown() then Routes.Message("Open quest actions after combat.") return end
+    local command = saved.tracker.questCommand
+    if command ~= "" then
+        Routes.RunCommand("tracker", (command:gsub("{questID}", tostring(questID))))
+        return
+    end
+    local kind = Routes.Tracker()
+    local open = kind == "native" and OpenBlizzardQuestMenu or kind == "questie" and OpenQuestieQuestMenu
+    if open then
+        local ok, shown = pcall(open, owner, questID)
+        if ok and shown then return end
+        if kind == "questie" then
+            Routes.Message("Questie’s menu is unavailable for this quest. Check that Questie is up to date and tracking it.")
+            return
+        end
+        Routes.Message("WoW’s quest menu is unavailable for this quest.")
+        return
+    end
+    Routes.Message("Set a quest right-click command in Options > Objective tracker to use it here.")
 end

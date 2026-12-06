@@ -268,9 +268,14 @@ local function QuestNavigationBlocked()
     return InCombatLockdown() or (InputUtil and InputUtil.IsGamepadUIEnabled and InputUtil.IsGamepadUIEnabled())
 end
 
-local function OnTrackedQuestClick()
+local function OnTrackedQuestClick(button, mouseButton)
     local id = FocusedQuestID()
     if not id or id ~= trackedQuestID then return end
+    if mouseButton == "RightButton" then
+        HideQuestProgress(button)
+        Routes.OpenQuestMenu(button, id)
+        return
+    end
 
     if IsShiftKeyDown() then
         local link = GetQuestLink(id)
@@ -476,7 +481,7 @@ local function Build()
 
     controls.questMap = CreateFrame("Button", "ForeverDockTrackedQuestTitle", panels.quest)
     controls.questMap:SetAllPoints(questTitle)
-    controls.questMap:RegisterForClicks("LeftButtonUp")
+    controls.questMap:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     local titleHover = controls.questMap:CreateTexture(nil, "HIGHLIGHT")
     titleHover:SetAllPoints()
     Dock.Theme.Color(titleHover, "SetColorTexture", "highlight", 0.93, 0.73, 0.38, 0.14)

@@ -1187,14 +1187,40 @@ end
 local function BuildObjectivePage(page)
     AddQuestRoute(page, "tracker", 48)
     Divider(page, 140)
-    Label(page, "Blizzard tracker appearance", 14, 151, 290, "GameFontNormal")
-    Label(page, "Use ForeverDock styling", 14, 186, 125)
+    Label(page, "Quest right-click command", 14, 150, 388)
+    local routes = Dock.QuestRoutes
+    local questCommand = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
+    Place(questCommand, page, 22, 174, 296, 21)
+    questCommand:SetAutoFocus(false)
+    questCommand:SetMaxLetters(255)
+    local function RestoreQuestCommand()
+        questCommand:SetText(routes.Preference("tracker").questCommand)
+        questCommand:ClearFocus()
+    end
+    local function SaveQuestCommand()
+        local text = questCommand:GetText():match("^%s*(.-)%s*$")
+        if not routes.ValidCommand(text) then
+            routes.Message("Enter one add-on slash command or leave the field blank.")
+            return
+        end
+        routes.Preference("tracker").questCommand = text
+        RestoreQuestCommand()
+    end
+    Button(page, "Save", 333, 173, 72, SaveQuestCommand)
+    questCommand:SetScript("OnEnterPressed", SaveQuestCommand)
+    questCommand:SetScript("OnEscapePressed", RestoreQuestCommand)
+    page:HookScript("OnShow", RestoreQuestCommand)
+    local commandHelp = Label(page, "Optional override for right-clicking the dock quest. Use {questID} where your command expects a quest ID.", 14, 202, 408)
+    commandHelp:SetHeight(34)
+    Divider(page, 243)
+    Label(page, "Blizzard tracker appearance", 14, 254, 290, "GameFontNormal")
+    Label(page, "Use ForeverDock styling", 14, 289, 125)
     local switch = Dock.Theme.ComponentSwitch(page)
-    Place(switch, page, 146, 184, 52, 26)
+    Place(switch, page, 146, 287, 52, 26)
     switch:SetScript("OnClick", function()
         Dock:SetComponentEnabled("objectiveSkin", not Dock.Layout.Managed(settings, "objectiveSkin"))
     end)
-    local hint = Label(page, "", 14, 211, 408)
+    local hint = Label(page, "", 14, 314, 408)
     hint:SetHeight(34)
 
     local skin = Dock.ObjectiveSkin
@@ -1203,7 +1229,7 @@ local function BuildObjectivePage(page)
     local rowHeight = 28
     local collapseY = #skin.Fields * rowHeight
     local resetY = collapseY + rowHeight + 4
-    Place(controls, page, 0, 248, panelWidth, resetY + 26)
+    Place(controls, page, 0, 351, panelWidth, resetY + 26)
     for i, field in ipairs(skin.Fields) do
         local key, title, step = field[1], field[2], field[6]
         local y = (i - 1) * rowHeight
@@ -1258,7 +1284,7 @@ local function BuildObjectivePage(page)
         reset:SetEnabled(editable and changed)
     end
     page:HookScript("OnShow", questControls.objectiveAppearance)
-    return 248 + controls:GetHeight() + 8
+    return 351 + controls:GetHeight() + 8
 end
 
 local function BuildTimerVisibilityPage(page)

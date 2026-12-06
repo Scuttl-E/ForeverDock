@@ -1,7 +1,5 @@
-## 0.5.0 Beta 5
+## 0.5.0 Beta 6
 
-- Warlocks can see their summoned demon’s portrait and health. Hunters and Warlocks now see pet resources and buffs or debuffs on the movable pet frame.
-- Shamans can see active totem icons and countdowns above the mana side of the dock.
-- Pet frames and command bars stay clear of party markers. Turning Party tracker off frees that space. Turning it back on lifts overlapping pet controls above the markers and preserves your chosen offsets.
-- Tooltips move above the Quest tracker module when the gap beside the centre dock is too narrow. They draw in front of the open objective tracker. Turning off the module frees room beside the dock.
-- Docked action bar icon count, size and spacing are always visible in **Center dock** settings.
+- Right-click the quest title in the dock’s **Quest tracker module** to open quest actions for WoW’s default tracker or Questie. The menu opens upward from the title so it fits near the bottom of the screen.
+- **Objective tracker → Quest right-click command** lets you run a custom add-on slash command instead. Use `{questID}` where the command expects the current quest ID, or leave the field blank to use the built-in menu.
+- Left-click still opens the quest map, and Shift-click still links the quest in chat.
