@@ -4,6 +4,8 @@ local Map = {}
 Dock.Minimap = Map
 local mask = "Interface\\AddOns\\ForeverDock\\Media\\MinimapMask.tga"
 local active, clusterHook, wanted, queued
+local immersiveHidden = {}
+local isSecret = issecretvalue or function() return false end
 local events = CreateFrame("Frame")
 -- Leatrix applies this switch at login. Use the running session's setting
 -- even if the user changes the pending preference before their next reload.
@@ -16,6 +18,41 @@ function Map:Hint()
 end
 
 local function SquareShape() return "SQUARE" end
+
+local function HideTerrain(frame)
+    if frame and frame:IsVisible() and (not frame.CanChangeProtectedState or frame:CanChangeProtectedState()) then
+        immersiveHidden[frame] = { frame:GetRect() }
+        frame:Hide()
+    end
+end
+
+function Map:SetImmersiveHidden(hidden)
+    if not hidden then
+        for frame in pairs(immersiveHidden) do
+            if not frame.CanChangeProtectedState or frame:CanChangeProtectedState() then
+                frame:Show()
+                immersiveHidden[frame] = nil
+            end
+        end
+        return
+    end
+    -- The client can draw tracking blips even at zero widget alpha.
+    HideTerrain(Minimap)
+    HideTerrain(HybridMinimap)
+end
+
+function Map:IsOverHiddenTerrain(x, y)
+    for frame, lastBounds in pairs(immersiveHidden) do
+        local left, bottom, width, height = frame:GetRect()
+        if not isSecret(left) and left == nil then left, bottom, width, height = unpack(lastBounds) end
+        if not isSecret(left) and not isSecret(bottom) and not isSecret(width) and not isSecret(height) and left then
+            local scale = frame:GetEffectiveScale() / Dock.Canvas:GetEffectiveScale()
+            if x >= left * scale and x < (left + width) * scale
+                and y >= bottom * scale and y < (bottom + height) * scale then return true end
+        end
+    end
+    return false
+end
 
 local function QueueLayout()
     if not active or queued then return end

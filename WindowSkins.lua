@@ -324,12 +324,12 @@ function Skins:Refresh()
     Dock.Minimap:SetEnabled(self:IsEnabled("minimap"))
     local mapFrames = {}
     if active and Dock.Layout.Managed(profile, "minimap") then
-        for _, frame in pairs({MinimapCluster, Minimap, GameTimeFrame, TimeManagerClockButton}) do
+        for _, frame in pairs({MinimapCluster, Minimap, HybridMinimap, GameTimeFrame, TimeManagerClockButton}) do
             mapFrames[#mapFrames + 1] = frame
         end
     end
     local mapAreas = {Minimap}
-    for _, region in pairs({Dock.MinimapLayout:GetHeaderFrame(), MinimapCluster and MinimapCluster.ZoneTextButton,
+    for _, region in pairs({HybridMinimap, Dock.MinimapLayout:GetHeaderFrame(), MinimapCluster and MinimapCluster.ZoneTextButton,
         MinimapCluster and MinimapCluster.Tracking, GameTimeFrame, TimeManagerClockButton}) do
         mapAreas[#mapAreas + 1] = region
     end
@@ -376,7 +376,8 @@ events:SetScript("OnEvent", function(_, event, name)
     if event == "PLAYER_REGEN_ENABLED" then
         events:UnregisterEvent(event)
         if active then Skins:Refresh() end
-    elseif name == "Blizzard_DamageMeter" or name == "Blizzard_TimeManager" or name == "Leatrix_Plus" or name == "FontManager" then
+    elseif name == "Blizzard_DamageMeter" or name == "Blizzard_TimeManager" or name == "Blizzard_HybridMinimap"
+        or name == "Leatrix_Plus" or name == "FontManager" then
         C_Timer.After(0, function()
             if not active then return end
             if InCombatLockdown() then events:RegisterEvent("PLAYER_REGEN_ENABLED")

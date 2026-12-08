@@ -15,14 +15,15 @@ local centerMode, classControlsMode, classControlsHint
 local partyCompassToggle, partyArrowColours, partyNameLength, partyBadgeSize
 local wholeOpacity, partOpacity, refreshDockedSection
 local sections = {
-    { "Dock", { "quick", "Quick setup" }, { "assign", "Bar assignments" }, { "center", "Center dock" }, { "combat", "Situational action bars" }, { "party", "Party tracker" } },
+    { "Dock", { "quick", "Quick setup" }, { "immersive", "Immersive Mode" }, { "assign", "Bar assignments" }, { "center", "Center dock" },
+        { "combat", "Situational action bars" }, { "party", "Party tracker" } },
     { "Panels", { "chat", "Chat" }, { "tracker", "Quest tracker module" }, { "objective", "Objective tracker" }, { "minimap", "Minimap" },
         { "meter", "Damage meter" }, { "tooltips", "Tooltips" } },
     { "Timers", { "timers", "Cooldowns & timers" } },
 }
 local pages = {}
 local activePage = "quick"
-local refreshQuick, refreshAssignments
+local refreshQuick, refreshAssignments, refreshImmersive
 local appearanceRows = {}
 local ruleEditor, editingAppearance
 local windowSkinToggles = {}
@@ -574,6 +575,37 @@ local function BuildCenterPage(page, groups)
         AddAppearanceRow(rows, groups[entry[1]], 23 + (i - 1) * 29, entry[2])
         if i < #entries then rows = AfterAppearance(rows, entry[1]) end
     end
+end
+
+local function BuildImmersivePage(page)
+    local intro = Label(page, "Hover over the XP strip to reveal the docked action bars. Hover over a hidden panel to bring it back.", 14, 44, 408)
+    intro:SetHeight(34)
+    local switches = {}
+    for index, option in ipairs({
+        { "immersiveMode", "Immersive Mode", false },
+        { "immersiveWakeChat", "Show incoming messages in Chat feed", true },
+        { "immersiveKeepMinimap", "Keep minimap visible", false },
+        { "immersiveHideBuffs", "Hide player buffs until hover", false },
+        { "immersiveHideDebuffs", "Hide player debuffs until hover", false },
+    }) do
+        local key, label, default = unpack(option)
+        local y = 83 + (index - 1) * 39
+        local function Enabled()
+            if settings[key] == nil then return default end
+            return settings[key] == true
+        end
+        Label(page, label, 14, y + 2, 285)
+        local button = Dock.Theme.ComponentSwitch(page)
+        Place(button, page, 310, y, 57, 25)
+        button:SetScript("OnClick", function() Dock:SetImmersiveOption(key, not Enabled()) end)
+        switches[index] = function() Dock.Theme.SetSwitch(button, Enabled()) end
+    end
+    local detail = Label(page, "Chat feed uses your existing message filters and wake timers while chat is hidden.", 14, 282, 408)
+    detail:SetHeight(34)
+    refreshImmersive = function()
+        for _, update in ipairs(switches) do update() end
+    end
+    return 324
 end
 
 local function BuildPartyPage(page)
@@ -2240,6 +2272,7 @@ local function Build()
     for _, group in ipairs(Dock.Appearance.Groups) do groups[group.key] = group end
     refreshAssignments = BuildAssignments(pages.assign.frame)
     refreshQuick = BuildQuickPage(pages.quick.frame)
+    pages.immersive.height = BuildImmersivePage(pages.immersive.frame)
     BuildCenterPage(pages.center.frame, groups)
     BuildDockedSection(pages.center.frame)
     pages.party.height = BuildPartyPage(pages.party.frame)
@@ -2476,6 +2509,7 @@ function Options:Refresh(currentSettings, rect, layout)
     end
     RefreshFloatingPage()
     refreshQuick()
+    refreshImmersive()
     RefreshSourceMenus()
     local unified = settings.centerVisibilityMode == "unified"
     self:RefreshTheme()

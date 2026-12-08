@@ -47,6 +47,9 @@ function Portrait:Apply(rect, layout)
     local player = Dock.Player
     player.portrait:SetFrameLevel(math.max(player.health:GetFrameLevel(), player.mana:GetFrameLevel()) + 4)
     player.portrait.namePlate:SetFrameLevel(player.portrait:GetFrameLevel() + 1)
+    player.portrait.tabWell:SetFrameLevel(player.portrait:GetFrameLevel() - 2)
+    player.portrait.immersiveTab:SetFrameLevel(player.portrait:GetFrameLevel() - 1)
+    player.portrait.profilesTab:SetFrameLevel(player.portrait:GetFrameLevel() - 1)
     button:SetFrameLevel(player.portrait.namePlate:GetFrameLevel() + 1)
     if layout then
         Dock.Companions:Apply(hudHolder, layout, player.portrait, select(2, UnitClass("player")))

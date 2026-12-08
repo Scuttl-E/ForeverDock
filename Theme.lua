@@ -119,7 +119,6 @@ Theme.MeterMask = media .. "MeterMask.tga"
 Theme.ExperienceMask = media .. "ExperienceMask.tga"
 Theme.PortraitRing = media .. "PortraitRing.tga"
 Theme.PortraitWell = media .. "PortraitWell.tga"
-Theme.PortraitCarving = media .. "PortraitCarving.tga"
 Theme.Nameplate = media .. "Nameplate.tga"
 Theme.BagsIcon = media .. "BagsIcon.tga"
 Theme.WarhorseIcon = media .. "WarhorseIcon.tga"
@@ -440,6 +439,36 @@ end
 
 function Theme.DeckTab(parent, secureTemplate, name)
     return BuildSkinnedButton(parent, deckTab, secureTemplate, name)
+end
+
+local portraitTab = media .. "PortraitTab.tga"
+
+function Theme.PortraitTabWell(frame)
+    local well = frame:CreateTexture(nil, "BACKGROUND")
+    well:SetAllPoints(frame)
+    -- The open inner edge uses the same colour at every column.
+    Theme.SetTexture(well, portraitTab, 0.875, 0.875, 0, 1)
+end
+
+function Theme.PortraitTab(parent, icon, mirrored)
+    local button = BuildSkinnedButton(parent, portraitTab)
+    local left, right = 0, 1
+    if mirrored then left, right = 1, 0 end
+    for _, region in ipairs({button:GetNormalTexture(), button:GetPushedTexture(),
+        button:GetDisabledTexture(), button:GetHighlightTexture()}) do
+        Theme.SetTexture(region, portraitTab, left, right, 0, 1)
+    end
+    local fill = button:CreateTexture(nil, "ARTWORK")
+    fill:SetAllPoints(button)
+    Theme.SetTexture(fill, portraitTab, left, right, 0, 1)
+    Theme.Color(fill, "SetVertexColor", "accent", 0.87, 0.55, 0.24, 0.65)
+    fill:SetBlendMode("ADD")
+    fill:Hide()
+    button.selectionFill = fill
+    local glyph = button:CreateTexture(nil, "OVERLAY")
+    Theme.SetTexture(glyph, media .. icon)
+    button.glyph = glyph
+    return button
 end
 
 local function AddActiveMark(button)

@@ -289,6 +289,45 @@ function Appearance:SetGroup(key, area, frames, keepVisible, notificationVisible
     end
 end
 
+local immersiveOnly = { objectiveImmersive = true, immersiveHideBuffs = true, immersiveHideDebuffs = true }
+
+local function SetAuraGroup(key, frame)
+    if currentSettings.immersiveMode and currentSettings[key] == true and frame then
+        Appearance:SetGroup(key, { frame }, { frame })
+    else
+        Appearance:SetGroup(key, nil, {})
+    end
+end
+
+local function IncludeAuraBounds(bounds, frame, canvasScale)
+    if not (frame and frame.GetRect and frame:IsVisible()) then return end
+    local left, bottom, width, height = frame:GetRect()
+    if isSecret(left) or isSecret(bottom) or isSecret(width) or isSecret(height)
+        or not left or not bottom or not width or not height or width <= 0 or height <= 0 then return end
+    local scale = frame:GetEffectiveScale()
+    if isSecret(scale) or not scale or scale <= 0 then return end
+    scale = scale / canvasScale
+    bounds.left = math.min(bounds.left, left * scale)
+    bounds.bottom = math.min(bounds.bottom, bottom * scale)
+    bounds.right = math.max(bounds.right, (left + width) * scale)
+    bounds.top = math.max(bounds.top, (bottom + height) * scale)
+end
+
+local function IsAuraHovered(frame, x, y, canvasScale)
+    if not frame:IsVisible() or isSecret(canvasScale) or not canvasScale or canvasScale <= 0 then return false end
+    -- Aura buttons can extend outside the invisible container's own hit area.
+    -- Take their live bounds so the gaps between icons also reveal the row.
+    local container = frame.AuraContainer or frame
+    local bounds = { left = math.huge, right = -math.huge, bottom = math.huge, top = -math.huge }
+    for _, icon in ipairs(frame.auraFrames or { container:GetChildren() }) do
+        IncludeAuraBounds(bounds, icon, canvasScale)
+    end
+    IncludeAuraBounds(bounds, frame.ConsolidatedBuffs, canvasScale)
+    IncludeAuraBounds(bounds, frame.CollapseAndExpandButton, canvasScale)
+    if bounds.left == math.huge then IncludeAuraBounds(bounds, container, canvasScale) end
+    return x >= bounds.left and x < bounds.right and y >= bounds.bottom and y < bounds.top
+end
+
 local function Paint(frame, state, factor, absolute)
     if factor == 1 and not absolute then
         RestoreFrame(frame, state)
@@ -413,7 +452,8 @@ local function Update(elapsed)
     if Dock.Chat then compactChat, fullChatFade, retainChatHover = Dock.Chat:UpdateCompactChat(x, y, elapsed) end
     targetState.living, targetState.reaction = nil, nil
     targetState.layoutState = Dock.CombatRows and Dock.CombatRows:GetState() or (inCombat and "combat" or "normal")
-    if Dock.CombatRows and currentSettings.centerHoverRows and currentSettings.centerHoverRows ~= "off" then
+    local immersive = currentSettings.immersiveMode == true
+    if Dock.CombatRows and (immersive or (currentSettings.centerHoverRows and currentSettings.centerHoverRows ~= "off")) then
         local hovered = not inCombat and (GroupIsHovered("center", centerGroup, x, y, targetState.layoutState) or centerGroup.keepVisible())
         Dock.CombatRows:UpdateHover(x, y, hovered)
         targetState.layoutState = Dock.CombatRows:GetState()
@@ -422,6 +462,7 @@ local function Update(elapsed)
     if currentSettings.centerVisibilityMode == "unified" then
         centerFactor = ResolveFactor("center", centerGroup, elapsed, x, y, inCombat, targetState)
     end
+    local hideMinimap = false
     for key, group in pairs(groups) do
         local absolute = key == "chat"
         local chatGroup = absolute or key == "chatControls"
@@ -429,26 +470,60 @@ local function Update(elapsed)
         local hoverOverride
         if compactHidden then hoverOverride = false
         elseif chatGroup and retainChatHover then hoverOverride = true end
-        if centerFactor and centerParts[key] then
+        if immersiveOnly[key] then
+            local hovered
+            if key == "objectiveImmersive" then
+                hovered = GroupIsHovered(key, group, x, y, targetState.layoutState)
+            else
+                hovered = IsAuraHovered(group.areas[1], x, y, scale)
+            end
+            group.factor = (not immersive or hovered) and 1 or 0
+        elseif centerFactor and centerParts[key] then
             group.factor = centerFactor
         else
             group.factor = ResolveFactor(key, group, elapsed, x, y, inCombat, targetState, hoverOverride)
         end
         -- Native or replacement chat may already be fully faded. The dock
         -- owns the chat panel's opacity until it returns the frames.
+        if immersive and not immersiveOnly[key] then
+            local panels = key == "meter" or key == "right" or key == "minimap"
+            local battleTray = (key == "actions" or key == "trayBackground") and targetState.layoutState == "combat"
+            if panels or battleTray then
+                local visible = (key == "minimap" and currentSettings.immersiveKeepMinimap == true)
+                    or GroupIsHovered(key, group, x, y, targetState.layoutState) or (group.keepVisible and group.keepVisible())
+                if key == "minimap" then
+                    visible = visible or Dock.Minimap:IsOverHiddenTerrain(x, y)
+                    hideMinimap = not visible
+                end
+                group.factor = visible and (group.factor > 0 and group.factor or 1) or 0
+            elseif IsFloatingBar(key) then
+                if not GroupIsHovered(key, group, x, y, targetState.layoutState) then group.factor = 0 end
+            elseif chatGroup then
+                local visible = GroupIsHovered(key, group, x, y, targetState.layoutState)
+                    or retainChatHover or (group.keepVisible and group.keepVisible())
+                if absolute and compactChat then
+                    visible = currentSettings.immersiveWakeChat ~= false and Dock.CompactChat:IsShowingWakeFeed()
+                elseif absolute and not Dock.Chat:CanUseCompactChat() and group.notificationVisible then
+                    visible = visible or group.notificationVisible()
+                end
+                group.factor = visible and (group.factor > 0 and group.factor or 1) or 0
+            end
+        end
         if absolute and compactChat then Dock.CompactChatView:SetOpacity(group.factor) end
         local factor = compactHidden and 0 or group.factor * (chatGroup and fullChatFade or 1)
-        local hiddenHolder = IsFloatingBar(key) and group.factor == 0 and Dock.Bars:GetCombatContainer(key)
+        local hiddenHolder = not immersive and IsFloatingBar(key) and group.factor == 0 and Dock.Bars:GetCombatContainer(key)
         for frame, state in pairs(group.frames) do
             if frame == hiddenHolder then
                 -- Leave the protected holder ready to show immediately when its secure state changes.
                 RestoreFrame(frame, state)
             else
-                Paint(frame, state, factor, absolute)
+                local frameFactor = immersive and frame == Dock.Player.xp and 1 or factor
+                Paint(frame, state, frameFactor, absolute)
             end
         end
         if absolute and not compactChat and Dock.CompactChat then Dock.CompactChat:ReadVisibleTab() end
     end
+    if Dock.Minimap then Dock.Minimap:SetImmersiveHidden(hideMinimap) end
 end
 
 function Appearance:Apply()
@@ -456,12 +531,17 @@ function Appearance:Apply()
         watcher = CreateFrame("Frame")
         watcher:SetScript("OnUpdate", function(_, elapsed) Update(elapsed) end)
     end
+    if currentSettings then
+        SetAuraGroup("immersiveHideBuffs", BuffFrame)
+        SetAuraGroup("immersiveHideDebuffs", DebuffFrame)
+    end
     Update()
     watcher:Show()
 end
 
 function Appearance:Relinquish()
     if watcher then watcher:Hide() end
+    if Dock.Minimap then Dock.Minimap:SetImmersiveHidden(false) end
     for _, group in pairs(groups) do
         for frame, state in pairs(group.frames) do RestoreFrame(frame, state) end
     end

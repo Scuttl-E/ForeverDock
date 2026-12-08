@@ -396,7 +396,7 @@ local function Compute(width, height, settings)
     local actionTop, normalUpperY = RowGeometry(normal)
     local combatTop, combatUpperY = RowGeometry(battle)
     local combatShift = combatTop - actionTop
-    local tuck = settings.centerHoverRows
+    local tuck = settings.immersiveMode and "both" or settings.centerHoverRows
     local tuckTop = normal ~= "bottom" and (tuck == "top" or tuck == "both")
     local tuckBottom = normal ~= "top" and (tuck == "bottom" or tuck == "both")
     local showTop = (normal == "both" or normal == "top") and not tuckTop
@@ -439,16 +439,22 @@ local function Compute(width, height, settings)
     layout.portrait = Rect(centerX - portraitWidth / 2, actionTop + Size(1), portraitWidth, portraitHeight)
     layout.portrait.hitInset = Size(9)
     layout.portrait.circleLift = meterLift
+    local portraitClearance = Size(100)
+    layout.portrait.nameWidth = Size(94)
+    layout.portrait.tabOverlap = Size(11)
+    layout.portrait.tabLift = Size(4)
+    layout.portrait.tabRailInset = layout.portrait.y - actionTop + 1
+    layout.portrait.tabWidth = min(Size(57),
+        portraitClearance - layout.portrait.nameWidth / 2 + layout.portrait.tabOverlap - Size(5))
+    layout.portrait.tabHeight = meterY - layout.portrait.y - 1 - Size(2) - layout.portrait.tabLift
     layout.health = Rect(centerX - portraitInset - plateWidth, meterY, plateWidth, plateHeight)
     layout.mana = Rect(centerX + portraitInset, meterY, plateWidth, plateHeight)
-    -- Keep the cast bar and the auras clear of the low portrait carving.
-    local portraitClearance = Size(100)
     local castX = layout.health.x + Size(4)
     local castWidth = min(Size(222), max(1, floor(centerX - portraitClearance - castX)))
     layout.cast = Rect(castX, actionTop + Size(6), castWidth, Size(15))
     local auraX = centerX + portraitClearance
     local auraWidth = min(Size(204), max(1, floor(layout.warhorse.x - auraX - Size(8))))
-    layout.auras = Rect(auraX, actionTop, auraWidth, meterBaseY - actionTop - Size(1))
+    layout.auras = Rect(auraX, actionTop, auraWidth, meterBaseY - actionTop)
     -- Reserve the party lane even when solo, including the largest party badge.
     local companionY = layout.upperDeck.y + layout.upperDeck.height + Size(32)
     local function CompanionRect(key, x, w, h, auraRise)

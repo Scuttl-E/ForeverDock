@@ -334,9 +334,7 @@ local function PlaceTracker(s, visibleHeight)
     end
 end
 
-function Skin:Refresh()
-    if not settings or InCombatLockdown() or (EditModeManagerFrame and EditModeManagerFrame.editModeActive) then return end
-    local kind, frame = Dock.QuestRoutes.Tracker()
+local function RefreshSkin(self, kind, frame)
     if not Dock.Layout.Managed(settings, "objectiveSkin") or kind ~= "native" or not frame
         or not frame.Header or not frame.NineSlice then Restore() return end
     if owned and owned.frame ~= frame then Restore() end
@@ -381,6 +379,20 @@ function Skin:Refresh()
     shell:Show()
 end
 
+function Skin:Refresh()
+    if not settings or InCombatLockdown() or (EditModeManagerFrame and EditModeManagerFrame.editModeActive) then return end
+    local kind, frame = Dock.QuestRoutes.Tracker()
+    RefreshSkin(self, kind, frame)
+    if kind == "questie" then frame = Questie_BaseFrame end
+    if kind == "kaliel" then frame = KT_ObjectiveTrackerFrame end
+    if kind == "native" and owned then frame = shell end
+    if settings.immersiveMode and frame and frame.IsMouseOver and frame.GetAlpha then
+        Dock.Appearance:SetGroup("objectiveImmersive", { frame }, { frame })
+    else
+        Dock.Appearance:SetGroup("objectiveImmersive", nil, {})
+    end
+end
+
 local subscribed
 function Skin:Apply(currentLayout, profile)
     layout, settings = currentLayout, profile
@@ -400,6 +412,7 @@ end
 
 function Skin:Relinquish()
     layout, settings = nil, nil
+    Dock.Appearance:SetGroup("objectiveImmersive", nil, {})
     Restore()
     return true
 end

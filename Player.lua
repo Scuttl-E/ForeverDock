@@ -431,15 +431,29 @@ local otherEvents = {
     end,
 }
 
+local function OpenProfiles(button)
+    if not (Menu and MenuUtil and MenuVariants and CreateAnchor) then return end
+    local menu = MenuUtil.CreateRootMenuDescription(MenuVariants.GetDefaultContextMenuMixin())
+    Menu.PopulateDescription(function(_, root)
+        root:CreateTitle("Quick Profiles")
+        local hasProfiles
+        for slot = 1, Dock.ProfileSlots do
+            local name = Dock:GetProfileName(slot)
+            if name then
+                hasProfiles = true
+                root:CreateButton(name, function() Dock:LoadProfile(slot) end)
+            end
+        end
+        if not hasProfiles then root:CreateTitle("Save a profile in Quick setup first.") end
+    end, button, menu)
+    Menu.GetManager():OpenMenu(button, menu, CreateAnchor("BOTTOM", button, "TOP", 0, 4))
+end
+
 local function NewPortrait(parent)
     local portrait = NewPlate(parent)
     portrait.well = portrait:CreateTexture(nil, "BACKGROUND")
     portrait.well:SetTexture(Dock.Theme.PortraitWell)
     portrait.texture = portrait:CreateTexture(nil, "ARTWORK")
-    portrait.leftCarving = portrait:CreateTexture(nil, "BACKGROUND", nil, 1)
-    Dock.Theme.SetTexture(portrait.leftCarving, Dock.Theme.PortraitCarving)
-    portrait.rightCarving = portrait:CreateTexture(nil, "BACKGROUND", nil, 1)
-    Dock.Theme.SetTexture(portrait.rightCarving, Dock.Theme.PortraitCarving, 1, 0, 0, 1)
     portrait.ring = portrait:CreateTexture(nil, "OVERLAY", nil, 1)
     Dock.Theme.SetTexture(portrait.ring, Dock.Theme.PortraitRing)
     local namePlate = CreateFrame("Frame", nil, portrait)
@@ -449,10 +463,45 @@ local function NewPortrait(parent)
     nameArt:SetAllPoints()
     Dock.Theme.SetTexture(nameArt, Dock.Theme.Nameplate)
     namePlate:SetFrameLevel(portrait:GetFrameLevel() + 1)
+    local tabWell = CreateFrame("Frame", nil, namePlate)
+    tabWell:EnableMouse(false)
+    Dock.Theme.PortraitTabWell(tabWell)
+    portrait.tabWell = tabWell
+    portrait.immersiveTab = Dock.Theme.PortraitTab(namePlate, "ImmersiveIcon.tga")
+    portrait.profilesTab = Dock.Theme.PortraitTab(namePlate, "ProfilesIcon.tga", true)
+    if parent then
+        portrait.immersiveTab:EnableMouse(false)
+        portrait.profilesTab:EnableMouse(false)
+    else
+        local function Tooltip(button, title)
+            GameTooltip_SetDefaultAnchor(GameTooltip, button)
+            GameTooltip:SetText(title)
+            GameTooltip:Show()
+        end
+        portrait.immersiveTab:SetScript("OnEnter", function(button)
+            Tooltip(button, Dock:IsImmersiveMode() and "Immersive Mode: On" or "Immersive Mode: Off")
+        end)
+        portrait.profilesTab:SetScript("OnEnter", function(button) Tooltip(button, "Quick Profiles") end)
+        local function HideTooltip(button)
+            if GameTooltip:IsOwned(button) then GameTooltip:Hide() end
+        end
+        portrait.immersiveTab:SetScript("OnLeave", HideTooltip)
+        portrait.profilesTab:SetScript("OnLeave", HideTooltip)
+        portrait.immersiveTab:SetScript("OnHide", HideTooltip)
+        portrait.profilesTab:SetScript("OnHide", HideTooltip)
+        portrait.immersiveTab:SetScript("OnClick", function(button)
+            HideTooltip(button)
+            Dock:SetImmersiveOption("immersiveMode", not Dock:IsImmersiveMode())
+        end)
+        portrait.profilesTab:SetScript("OnClick", function(button)
+            HideTooltip(button)
+            OpenProfiles(button)
+        end)
+    end
 
     local medallion = CreateFrame("Frame", nil, namePlate)
     medallion:EnableMouse(false)
-    medallion:SetPoint("LEFT", namePlate, "LEFT", 4, 0)
+    medallion:SetPoint("LEFT", namePlate, "LEFT", -2, 0)
     medallion.well = medallion:CreateTexture(nil, "BACKGROUND")
     medallion.well:SetTexture(Dock.Theme.PortraitWell)
     medallion.well:SetPoint("CENTER")
@@ -533,13 +582,6 @@ local function PlacePortrait(frame, rect)
     local height = rect.height + 3
     local centerY = height * 0.49 + 1 + rect.circleLift
     local faceSize = height * 0.88
-    local carvingInset = height * 0.25
-    frame.leftCarving:ClearAllPoints()
-    frame.leftCarving:SetPoint("BOTTOMRIGHT", frame, "BOTTOM", -carvingInset, -1)
-    frame.leftCarving:SetSize(height * 0.96, height * 0.39)
-    frame.rightCarving:ClearAllPoints()
-    frame.rightCarving:SetPoint("BOTTOMLEFT", frame, "BOTTOM", carvingInset, -1)
-    frame.rightCarving:SetSize(height * 0.96, height * 0.39)
     frame.ring:ClearAllPoints()
     frame.ring:SetPoint("CENTER", frame, "BOTTOM", 0, centerY)
     frame.ring:SetSize(height * 0.99, height * 0.99)
@@ -551,8 +593,34 @@ local function PlacePortrait(frame, rect)
     frame.namePlate:ClearAllPoints()
     frame.namePlate:SetPoint("BOTTOM", frame, "BOTTOM", 0, 1)
     local nameHeight = math.max(14, height * 0.27)
-    frame.namePlate:SetSize(rect.width * 0.94, nameHeight)
-    local medallionSize = math.max(12, nameHeight - 3)
+    frame.namePlate:SetSize(rect.nameWidth, nameHeight)
+    local left, right = frame.immersiveTab, frame.profilesTab
+    local extension = rect.tabRailInset + rect.tabLift
+    local tabHeight = rect.tabHeight + extension
+    frame.tabWell:ClearAllPoints()
+    frame.tabWell:SetPoint("BOTTOM", frame.namePlate, "BOTTOM", 0, -rect.tabRailInset)
+    frame.tabWell:SetSize(rect.nameWidth - 2 * rect.tabOverlap + 2, tabHeight)
+    frame.tabWell:SetFrameLevel(math.max(0, frame:GetFrameLevel() - 2))
+    left:ClearAllPoints()
+    left:SetPoint("BOTTOMRIGHT", frame.namePlate, "BOTTOMLEFT", rect.tabOverlap, -rect.tabRailInset)
+    right:ClearAllPoints()
+    right:SetPoint("BOTTOMLEFT", frame.namePlate, "BOTTOMRIGHT", -rect.tabOverlap, -rect.tabRailInset)
+    local size = math.floor(math.min(tabHeight * 1.18, (rect.tabWidth - rect.tabOverlap) * 0.83) + 0.5)
+    local sideInset = (rect.tabWidth - rect.tabOverlap - size) / 2
+    local profileDrop = math.floor(tabHeight * 0.07 + 0.5)
+    local verticalInset = math.max(profileDrop + 1, (tabHeight - size) / 2)
+    for index, tab in ipairs({ left, right }) do
+        local inner = index == 1 and rect.tabOverlap or 0
+        local iconY = index == 1 and 0 or -profileDrop
+        tab:SetSize(rect.tabWidth, tabHeight)
+        tab:SetHitRectInsets(sideInset + rect.tabOverlap - inner, sideInset + inner,
+            verticalInset - iconY, verticalInset + iconY)
+        tab:SetFrameLevel(math.max(0, frame:GetFrameLevel() - 1))
+        tab.glyph:SetSize(size, size)
+        tab.glyph:ClearAllPoints()
+        tab.glyph:SetPoint("CENTER", tab, "CENTER", rect.tabOverlap / 2 - inner, iconY)
+    end
+    local medallionSize = nameHeight * 1.17
     frame.levelMedallion:SetSize(medallionSize, medallionSize)
     frame.levelMedallion.well:SetSize(medallionSize * 0.90, medallionSize * 0.90)
     frame.namePlate:SetShown(rect.width >= 58 and rect.height >= 32)
@@ -597,11 +665,12 @@ function Player:PaintEditModePreview(parent, layout)
     Player.UpdatePower(preview)
     preview.xp.label:SetShown(self.xp.label:IsShown())
     PlacePortrait(preview.portrait, layout.portrait)
+    preview.portrait.immersiveTab.selectionFill:SetShown(self.portrait.immersiveTab.selectionFill:IsShown())
     Player.UpdatePortrait(preview)
     Player.UpdateLevel(preview)
 end
 
-function Player:Apply(layout)
+function Player:Apply(layout, immersive)
     if not self.health then
         self:Create()
     end
@@ -618,7 +687,10 @@ function Player:Apply(layout)
     end
 
     local portrait = layout.portrait
-    if portrait then PlacePortrait(self.portrait, portrait) end
+    if portrait then
+        PlacePortrait(self.portrait, portrait)
+        self.portrait.immersiveTab.selectionFill:SetShown(immersive == true)
+    end
 
     if layout.xp then
         self.xp.label:SetShown(layout.xp.height >= 12)

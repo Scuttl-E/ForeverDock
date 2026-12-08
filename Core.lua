@@ -389,7 +389,7 @@ local function Apply(requireCompleteLayout)
         local controlsPlaced, controlsError = Dock.ClassControls:Apply(layout, settings.classControlsMode)
         if not controlsPlaced then error(controlsError or "The class controls could not be placed.", 0) end
         Dock.PartyCompass:Apply(layout, settings)
-        Dock.Player:Apply(layout)
+        Dock.Player:Apply(layout, settings.immersiveMode == true)
         Dock.Portrait:Apply(layout.portrait, layout)
         Dock.QuestRoutes.SyncTrackerProvider()
         Dock.Panels:Apply(layout, profile)
@@ -409,9 +409,9 @@ local function Apply(requireCompleteLayout)
         end
         Dock.Controls:Apply(layout, settings)
         if Dock.Layout.Managed(settings, "tooltips") then Dock.Tooltip:Apply(layout) else Dock.Tooltip:Relinquish() end
-        Dock.Appearance:Apply()
         Dock.WindowSkins:Apply()
         Dock.ObjectiveSkin:Apply(layout, settings)
+        Dock.Appearance:Apply()
         Dock.TimerVisibility:Apply()
         if layout.storageBar then settings.floatingStorage = layout.storageBar end
         if warning and warning ~= storageIssue then Print(warning) end
@@ -711,6 +711,23 @@ local function ApplySettings(profile, changes, checkStorage)
     active = true
     Apply()
     return false
+end
+
+function Dock:IsImmersiveMode()
+    return settings and settings.immersiveMode == true
+end
+
+local immersiveOptions = {
+    immersiveMode = true, immersiveWakeChat = true, immersiveKeepMinimap = true,
+    immersiveHideBuffs = true, immersiveHideDebuffs = true,
+}
+
+function Dock:SetImmersiveOption(key, enabled)
+    if not immersiveOptions[key] then return false end
+    if type(enabled) ~= "boolean" or not CanAdjust() then return false end
+    if not ApplySettings(settings, { [key] = enabled }) then return false end
+    if settings.immersiveMode and settings.immersiveWakeChat == false then Dock.Chat:ClearMessageWake() end
+    return true
 end
 
 function Dock:SetQuestRouteMode(kind, mode)

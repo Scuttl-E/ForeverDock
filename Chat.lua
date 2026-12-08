@@ -114,7 +114,8 @@ function Chat:Init(currentSettings)
 end
 
 function Chat:NotificationsEnabled()
-    return Dock.Appearance:HasOpacityRule("chat", "messages")
+    return not (settings.immersiveMode and settings.immersiveWakeChat == false)
+        and Dock.Appearance:HasOpacityRule("chat", "messages")
 end
 
 function Chat:GetNotificationHold(source)
@@ -386,7 +387,7 @@ local function RefreshCompactTabs()
 end
 
 local function RefreshCompactMode()
-    local mode = Chat:GetIdleMode()
+    local mode = settings.immersiveMode and "compact" or Chat:GetIdleMode()
     if Chat:CanUseCompactChat() and mode ~= "full" then
         Dock.CompactChat:Attach(original.native.rect, original.compactTracker, original.frame,
             settings.appearance.chat.compactFeedFontSize, mode)
@@ -395,7 +396,7 @@ local function RefreshCompactMode()
         Dock.CompactChat:Detach()
     end
     if compactToggle then
-        compactToggle:SetEnabled(mode ~= "full")
+        compactToggle:SetEnabled(mode ~= "full" and not settings.immersiveMode)
         Dock.ChatControls:SetCompactToggleState(compactToggle, Chat.pinnedOpen,
             Dock.WindowSkins:IsEnabled("chat"))
     end
@@ -413,7 +414,7 @@ function Chat:SetIdleMode(mode)
 end
 
 function Chat:TogglePinnedMode()
-    if not self:CanUseCompactChat() or self:GetIdleMode() == "full" then return false end
+    if settings.immersiveMode or not self:CanUseCompactChat() or self:GetIdleMode() == "full" then return false end
     self.pinnedOpen = not self.pinnedOpen
     Dock.ChatControls:SetCompactToggleState(compactToggle, self.pinnedOpen, Dock.WindowSkins:IsEnabled("chat"))
     Dock.Appearance:Apply()
@@ -725,8 +726,9 @@ function Chat:UpdateCompactChat(x, y, elapsed)
     local state = original and original.native
     if not state then return false end
     local compact, fullFade, retainHover = false
-    if self:CanUseCompactChat() and self:GetIdleMode() ~= "full" then
-        compact, fullFade, retainHover = Dock.CompactChat:Update(x, y, self.pinnedOpen or NativeChatInputActive() or ChatMenuIsOpen(),
+    if self:CanUseCompactChat() and (settings.immersiveMode or self:GetIdleMode() ~= "full") then
+        local pinned = not settings.immersiveMode and self.pinnedOpen
+        compact, fullFade, retainHover = Dock.CompactChat:Update(x, y, pinned or NativeChatInputActive() or ChatMenuIsOpen(),
             self:GetCompactFullHold(), elapsed)
     else
         Dock.CompactChat:ReadVisibleTab(FCFDock_GetSelectedWindow(state.tabs) or state.tabs.primary)
@@ -1518,7 +1520,7 @@ function Chat:Apply(layout)
             if original and not original.editBox and dock == GENERAL_CHAT_DOCK then
                 RefreshNativeUnread(dock)
                 RefreshDockedWindows()
-                if original.native and Chat:GetIdleMode() ~= "full" and Chat:CanUseCompactChat() then
+                if original.native and (settings.immersiveMode or Chat:GetIdleMode() ~= "full") and Chat:CanUseCompactChat() then
                     original.native.compactInputDirty = true
                     RefreshCompactTabs()
                 end
