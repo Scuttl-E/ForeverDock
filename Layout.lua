@@ -360,7 +360,9 @@ local function Compute(width, height, settings)
     local trackerPadding = Size(7)
     local infoWidth = min(Size(180), padding + trackerWidth)
     local layout = {
-        battleCondition = settings.centerBattleOnEnemy and "[combat][@target,harm,nodead]" or "[combat]",
+        battleCondition = settings.centerBattleOnEnemy
+            and (not settings.immersiveMode or settings.immersiveFollowCenterTarget ~= false)
+            and "[combat][@target,harm,nodead]" or "[combat]",
         chat = Rect(0, Size(3), actionX, chatHeight),
         bars = {},
     }
@@ -574,6 +576,10 @@ end
 
 Dock.Layout = {
     Compute = Compute,
+    ImmersiveActive = function(settings)
+        return settings.immersiveMode == true
+            and (settings.immersivePauseInCombat == false or not InCombatLockdown())
+    end,
     Managed = Managed,
     IsNativeBar = IsNativeBar,
     MaxFloatingButtons = maxFloatingButtons,

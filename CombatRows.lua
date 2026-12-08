@@ -150,7 +150,7 @@ local function PositionTravel(progress)
     end
 end
 
-function CombatRows:UpdateHover(x, y, overDock)
+function CombatRows:UpdateHover(x, y, overDock, hoveringBattleRows)
     if not registered or not revealStrip then return end
     local state = self:GetState()
     local overStrip = x >= revealStrip.x and x < revealStrip.x + revealStrip.width
@@ -158,7 +158,7 @@ function CombatRows:UpdateHover(x, y, overDock)
     if InCombatLockdown() or state == "combat" then
         -- The secure driver owns all positions during battle.
         ResetTravelMotion()
-        if not InCombatLockdown() then self:SetTravel(not overStrip) end
+        if not InCombatLockdown() then self:SetTravel(not (overStrip or hoveringBattleRows)) end
         return
     end
 

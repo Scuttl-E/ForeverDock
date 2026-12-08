@@ -452,10 +452,14 @@ local function Update(elapsed)
     if Dock.Chat then compactChat, fullChatFade, retainChatHover = Dock.Chat:UpdateCompactChat(x, y, elapsed) end
     targetState.living, targetState.reaction = nil, nil
     targetState.layoutState = Dock.CombatRows and Dock.CombatRows:GetState() or (inCombat and "combat" or "normal")
-    local immersive = currentSettings.immersiveMode == true
-    if Dock.CombatRows and (immersive or (currentSettings.centerHoverRows and currentSettings.centerHoverRows ~= "off")) then
+    local immersive = Dock.Layout.ImmersiveActive(currentSettings)
+    local tuckFloating = immersive and currentSettings.immersiveKeepSituational == false
+    if Dock.CombatRows and (currentSettings.immersiveMode
+        or (currentSettings.centerHoverRows and currentSettings.centerHoverRows ~= "off")) then
         local hovered = not inCombat and (GroupIsHovered("center", centerGroup, x, y, targetState.layoutState) or centerGroup.keepVisible())
-        Dock.CombatRows:UpdateHover(x, y, hovered)
+        local hoveringBattleRows = immersive and not inCombat and targetState.layoutState == "combat"
+            and groups.actions and GroupIsHovered("actions", groups.actions, x, y, targetState.layoutState)
+        Dock.CombatRows:UpdateHover(x, y, hovered, hoveringBattleRows)
         targetState.layoutState = Dock.CombatRows:GetState()
     end
     local centerFactor
@@ -487,7 +491,8 @@ local function Update(elapsed)
         -- owns the chat panel's opacity until it returns the frames.
         if immersive and not immersiveOnly[key] then
             local panels = key == "meter" or key == "right" or key == "minimap"
-            local battleTray = (key == "actions" or key == "trayBackground") and targetState.layoutState == "combat"
+            local battleTray = inCombat and (key == "actions" or key == "trayBackground")
+                and targetState.layoutState == "combat"
             if panels or battleTray then
                 local visible = (key == "minimap" and currentSettings.immersiveKeepMinimap == true)
                     or GroupIsHovered(key, group, x, y, targetState.layoutState) or (group.keepVisible and group.keepVisible())
@@ -496,7 +501,7 @@ local function Update(elapsed)
                     hideMinimap = not visible
                 end
                 group.factor = visible and (group.factor > 0 and group.factor or 1) or 0
-            elseif IsFloatingBar(key) then
+            elseif tuckFloating and IsFloatingBar(key) then
                 if not GroupIsHovered(key, group, x, y, targetState.layoutState) then group.factor = 0 end
             elseif chatGroup then
                 local visible = GroupIsHovered(key, group, x, y, targetState.layoutState)
@@ -511,7 +516,7 @@ local function Update(elapsed)
         end
         if absolute and compactChat then Dock.CompactChatView:SetOpacity(group.factor) end
         local factor = compactHidden and 0 or group.factor * (chatGroup and fullChatFade or 1)
-        local hiddenHolder = not immersive and IsFloatingBar(key) and group.factor == 0 and Dock.Bars:GetCombatContainer(key)
+        local hiddenHolder = not tuckFloating and IsFloatingBar(key) and group.factor == 0 and Dock.Bars:GetCombatContainer(key)
         for frame, state in pairs(group.frames) do
             if frame == hiddenHolder then
                 -- Leave the protected holder ready to show immediately when its secure state changes.

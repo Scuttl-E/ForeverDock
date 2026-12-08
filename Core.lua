@@ -184,7 +184,9 @@ local function InitProfile(profile)
     local hover = settings.centerHoverRows
     if hover ~= "top" and hover ~= "bottom" and hover ~= "both" then settings.centerHoverRows = "off" end
     Dock.CombatRows:Init(settings)
-    settings.centerBattleOnEnemy = settings.centerBattleOnEnemy == true
+    if type(settings.centerBattleOnEnemy) ~= "boolean" then
+        settings.centerBattleOnEnemy = defaultLayout.centerBattleOnEnemy
+    end
     local battle = settings.combatCenterRows
     if battle ~= "both" and battle ~= "bottom" and battle ~= "top" then settings.combatCenterRows = "normal" end
     InitDockedBars()
@@ -717,14 +719,29 @@ function Dock:IsImmersiveMode()
     return settings and settings.immersiveMode == true
 end
 
+function Dock:IsImmersiveActive()
+    return settings and Dock.Layout.ImmersiveActive(settings)
+end
+
 local immersiveOptions = {
     immersiveMode = true, immersiveWakeChat = true, immersiveKeepMinimap = true,
     immersiveHideBuffs = true, immersiveHideDebuffs = true,
+    immersiveKeepSituational = true, immersiveFollowCenterTarget = true, immersivePauseInCombat = true,
 }
 
 function Dock:SetImmersiveOption(key, enabled)
-    if not immersiveOptions[key] then return false end
-    if type(enabled) ~= "boolean" or not CanAdjust() then return false end
+    if not immersiveOptions[key] or type(enabled) ~= "boolean" then return false end
+    -- Cancelling a paused mode only changes the preference. Secure layout
+    -- changes wait for the existing out-of-combat apply.
+    if key == "immersiveMode" and not enabled and applied and active and InCombatLockdown()
+        and settings.immersiveMode and settings.immersivePauseInCombat ~= false then
+        settings.immersiveMode = false
+        pending = true
+        Dock.Player.portrait.immersiveTab.selectionFill:Hide()
+        Dock.Options:RefreshImmersive()
+        return true
+    end
+    if not CanAdjust() then return false end
     if not ApplySettings(settings, { [key] = enabled }) then return false end
     if settings.immersiveMode and settings.immersiveWakeChat == false then Dock.Chat:ClearMessageWake() end
     return true

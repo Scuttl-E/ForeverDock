@@ -1,3 +1,10 @@
+## 0.5.0 Beta 8
+
+- Fixed an empty gap in the dock when targeting a living enemy in Immersive Mode. With the new **Follow Center dock’s enemy-target rule** switch on, battle rows appear as configured. Switch it off to keep the dock tucked until hover or combat. New and reset setups trigger battle rows in combat or with a living enemy selected.
+- **Keep situational action bars visible** lets Offensive and Support follow their usual targeting rules in Immersive Mode.
+- **Pause Immersive Mode in combat** restores your usual combat layout and automatically resumes Immersive Mode when combat ends. All three new switches are on by default.
+- The settings sidebar now starts with **Quick setup**, **Center dock**, and **Immersive Mode**.
+
 ## 0.5.0 Beta 7
 
 - Added **Immersive Mode**. Click the mountain button beside your portrait to tuck away the action bars, damage meter, minimap, quest trackers and chat. Hover over the XP strip to reveal the docked action bars, or over a hidden panel’s usual spot to bring it back. Your upper player HUD stays visible.

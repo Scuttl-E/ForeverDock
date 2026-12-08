@@ -11,8 +11,11 @@ local layout = {
     immersiveKeepMinimap = false,
     immersiveHideBuffs = false,
     immersiveHideDebuffs = false,
+    immersiveKeepSituational = true,
+    immersiveFollowCenterTarget = true,
+    immersivePauseInCombat = true,
     combatCenterRows = "normal",
-    centerBattleOnEnemy = false,
+    centerBattleOnEnemy = true,
     centerHoverTiming = { reveal = 0, hold = 0.5, tuck = 0.25 },
 
     offenseBarEnabled = false,

@@ -15,7 +15,7 @@ local centerMode, classControlsMode, classControlsHint
 local partyCompassToggle, partyArrowColours, partyNameLength, partyBadgeSize
 local wholeOpacity, partOpacity, refreshDockedSection
 local sections = {
-    { "Dock", { "quick", "Quick setup" }, { "immersive", "Immersive Mode" }, { "assign", "Bar assignments" }, { "center", "Center dock" },
+    { "Dock", { "quick", "Quick setup" }, { "center", "Center dock" }, { "immersive", "Immersive Mode" }, { "assign", "Bar assignments" },
         { "combat", "Situational action bars" }, { "party", "Party tracker" } },
     { "Panels", { "chat", "Chat" }, { "tracker", "Quest tracker module" }, { "objective", "Objective tracker" }, { "minimap", "Minimap" },
         { "meter", "Damage meter" }, { "tooltips", "Tooltips" } },
@@ -577,19 +577,29 @@ local function BuildCenterPage(page, groups)
     end
 end
 
+function Options:RefreshImmersive()
+    if refreshImmersive then refreshImmersive() end
+end
+
 local function BuildImmersivePage(page)
     local intro = Label(page, "Hover over the XP strip to reveal the docked action bars. Hover over a hidden panel to bring it back.", 14, 44, 408)
     intro:SetHeight(34)
     local switches = {}
+    local y = 83
     for index, option in ipairs({
         { "immersiveMode", "Immersive Mode", false },
+        { "immersiveKeepSituational", "Keep situational action bars visible", true,
+            "Offensive and Support follow their usual targeting and combat rules." },
+        { "immersiveFollowCenterTarget", "Follow Center dock’s enemy-target rule", true,
+            "Show battle rows for a living enemy if Center dock is set to do so." },
+        { "immersivePauseInCombat", "Pause Immersive Mode in combat", true,
+            "Use your usual combat layout, then resume Immersive Mode when combat ends." },
         { "immersiveWakeChat", "Show incoming messages in Chat feed", true },
         { "immersiveKeepMinimap", "Keep minimap visible", false },
         { "immersiveHideBuffs", "Hide player buffs until hover", false },
         { "immersiveHideDebuffs", "Hide player debuffs until hover", false },
     }) do
-        local key, label, default = unpack(option)
-        local y = 83 + (index - 1) * 39
+        local key, label, default, help = unpack(option)
         local function Enabled()
             if settings[key] == nil then return default end
             return settings[key] == true
@@ -599,13 +609,18 @@ local function BuildImmersivePage(page)
         Place(button, page, 310, y, 57, 25)
         button:SetScript("OnClick", function() Dock:SetImmersiveOption(key, not Enabled()) end)
         switches[index] = function() Dock.Theme.SetSwitch(button, Enabled()) end
+        if help then
+            Label(page, help, 14, y + 25, 408):SetHeight(28)
+            y = y + 24
+        end
+        y = y + 39
     end
-    local detail = Label(page, "Chat feed uses your existing message filters and wake timers while chat is hidden.", 14, 282, 408)
+    local detail = Label(page, "Chat feed uses your existing message filters and wake timers while chat is hidden.", 14, y + 4, 408)
     detail:SetHeight(34)
     refreshImmersive = function()
         for _, update in ipairs(switches) do update() end
     end
-    return 324
+    return y + 44
 end
 
 local function BuildPartyPage(page)

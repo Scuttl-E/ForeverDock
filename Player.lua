@@ -479,7 +479,12 @@ local function NewPortrait(parent)
             GameTooltip:Show()
         end
         portrait.immersiveTab:SetScript("OnEnter", function(button)
-            Tooltip(button, Dock:IsImmersiveMode() and "Immersive Mode: On" or "Immersive Mode: Off")
+            local title = "Immersive Mode: Off"
+            if Dock:IsImmersiveMode() then
+                title = Dock:IsImmersiveActive() and "Immersive Mode: On"
+                    or "Immersive Mode: Paused in combat"
+            end
+            Tooltip(button, title)
         end)
         portrait.profilesTab:SetScript("OnEnter", function(button) Tooltip(button, "Quick Profiles") end)
         local function HideTooltip(button)
