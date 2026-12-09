@@ -1,3 +1,7 @@
+## 0.5.0 Beta 9
+
+- Fixed missing minimap terrain in some cities by keeping the map at full opacity while ForeverDock controls it. Turning the component off restores WoW's original opacity settings.
+
 ## 0.5.0 Beta 8
 
 - Fixed an empty gap in the dock when targeting a living enemy in Immersive Mode. With the new **Follow Center dock’s enemy-target rule** switch on, battle rows appear as configured. Switch it off to keep the dock tucked until hover or combat. New and reset setups trigger battle rows in combat or with a living enemy selected.

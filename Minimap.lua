@@ -83,6 +83,11 @@ local function Enable()
     if active or leatrixOwns or not (Minimap and MinimapCluster and Minimap.SetMaskTexture) then return end
     local state = { shape = GetMinimapShape, art = {}, mouseUp = Minimap:GetScript("OnMouseUp") }
     active = state
+    state.ignoreParentAlpha = Minimap:IsIgnoringParentAlpha()
+    state.alpha = Minimap:GetAlpha()
+
+    Minimap:SetAlpha(1)
+    Minimap:SetIgnoreParentAlpha(true)
     if Minimap.GetMaskTexture then state.mask = Minimap:GetMaskTexture() end
     _G.GetMinimapShape = SquareShape
     for _, name in ipairs({ "MinimapCompassTexture", "MinimapCompassTextureUnderlay" }) do
@@ -127,6 +132,8 @@ local function Disable()
     if not active then return end
     local state = active
     active = nil
+    Minimap:SetIgnoreParentAlpha(state.ignoreParentAlpha)
+    Minimap:SetAlpha(state.alpha)
     if GetMinimapShape == SquareShape then _G.GetMinimapShape = state.shape end
     if Minimap:GetScript("OnMouseUp") == state.click then Minimap:SetScript("OnMouseUp", state.mouseUp) end
     Dock.MinimapLaunchers:Disable()
