@@ -73,7 +73,7 @@ local function InitCombatGrid(profile)
     for _, field in pairs(combatGapFields) do
         local saved, gaps = profile[field], {}
         if type(saved) == "table" then
-            for index = 1, nativeButtonCount - 1 do
+            for index = 1, maxFloatingButtons - 1 do
                 local value = saved[index]
                 if type(value) == "number" and value == value then
                     gaps[index] = BoundedInteger(value, 0, 0, maxCombatGap)
@@ -265,19 +265,41 @@ local function CheckStorage(bar, existing)
     return Dock.Bars:CheckStorageBar(bar, existing)
 end
 
+local function UsesExpandedStorage(profile)
+    local legacyLimit = nativeButtonCount + 2
+    return (profile.offenseBarEnabled and CombatButtonCount(profile) > legacyLimit)
+        or (profile.healingBarEnabled and CombatButtonCount(profile.healingBar) > legacyLimit)
+end
+
+local function HasExpandedStorage(bar)
+    local claims = ForeverDockProfiles and ForeverDockProfiles.expandedStorage
+    return claims and claims[bar] == true
+end
+
 local function ChooseStorage(profile)
-    if not NeedsStorage(profile or settings) then return end
+    profile = profile or settings
+    if not NeedsStorage(profile) then return end
+    local expands = UsesExpandedStorage(profile)
     local saved = settings.floatingStorage
     if saved then
-        if CheckStorage(saved, true) then return saved end
+        if CheckStorage(saved, true) then
+            if expands and not HasExpandedStorage(saved) then
+                local free, reason = Dock.ActionButtons:CheckStorageSlots(saved, 5, nativeButtonCount)
+                if not free then return nil, reason end
+            end
+            return saved
+        end
         -- Keep the saved source so the same actions and bindings return once
         -- the player frees the bar again.
         return nil, ("Extra buttons paused. WoW Action Bar %d is in use."):format(saved)
     end
     for _, bar in ipairs(storageCandidates) do
-        if CheckStorage(bar, false) then return bar end
+        if CheckStorage(bar, false) and (not expands or Dock.ActionButtons:CheckStorageSlots(bar, 5, nativeButtonCount)) then
+            return bar
+        end
     end
-    return nil, "Buttons 13 and 14 need four free slots on a hidden WoW action bar."
+    return nil, expands and "Six extra slots per situational bar need an empty, hidden WoW action bar."
+        or "Extra buttons need four free slots on a hidden WoW action bar."
 end
 
 local function CopyProfile(profile)
@@ -304,12 +326,13 @@ local function ComputeLayout(profile)
     local layout = Dock.Layout.Compute(Dock.Canvas:GetWidth(), Dock.Canvas:GetHeight(), profile)
     if layout and storage then
         layout.storageBar = storage
+        layout.storageExpanded = UsesExpandedStorage(profile)
         local offenseSource = Dock.Layout.GetFloatingSource(settings, "offense")
         local offense = layout.bars[offenseSource]
-        if profile.offenseBarEnabled and offense.count > nativeButtonCount then offense.storageBar, offense.storageFirst = storage, 1 end
+        if profile.offenseBarEnabled and offense.count > nativeButtonCount then offense.storageBar, offense.storageRole = storage, "offense" end
         if profile.healingBarEnabled then
             local healing = layout.bars[Dock.Layout.GetFloatingSource(settings, "healing")]
-            if healing.count > nativeButtonCount then healing.storageBar, healing.storageFirst = storage, 3 end
+            if healing.count > nativeButtonCount then healing.storageBar, healing.storageRole = storage, "healing" end
         end
     end
     return layout, issue
@@ -415,10 +438,17 @@ local function Apply(requireCompleteLayout)
         Dock.ObjectiveSkin:Apply(layout, settings)
         Dock.Appearance:Apply()
         Dock.TimerVisibility:Apply()
-        if layout.storageBar then settings.floatingStorage = layout.storageBar end
+        if layout.storageBar then
+            settings.floatingStorage = layout.storageBar
+        end
         if warning and warning ~= storageIssue then Print(warning) end
         storageIssue = warning
         Dock.Options:Refresh(settings, layout.options, layout)
+        if layout.storageExpanded then
+            ForeverDockProfiles = ForeverDockProfiles or {}
+            ForeverDockProfiles.expandedStorage = ForeverDockProfiles.expandedStorage or {}
+            ForeverDockProfiles.expandedStorage[layout.storageBar] = true
+        end
         currentLayout, applied, lastError = layout, true, nil
     end)
     if not ok then
@@ -715,6 +745,11 @@ local function ApplySettings(profile, changes, checkStorage)
     return false
 end
 
+function Dock:SetHideMacroNames(hidden)
+    if type(hidden) ~= "boolean" or not CanAdjust() then return false end
+    return ApplySettings(settings, { hideMacroNames = hidden })
+end
+
 function Dock:IsImmersiveMode()
     return settings and settings.immersiveMode == true
 end
@@ -1000,7 +1035,8 @@ function Dock:AdjustCombatGap(axis, index, delta, kind)
     if not field or not CanChangeCombatValue(delta) then return end
     local profile = FloatingProfile(kind)
     if not profile then return end
-    local limit = axis == "row" and profile.combatRows or profile.combatColumns
+    local rows, columns = Dock.Layout.GetCombatGapAxes(profile)
+    local limit = axis == "row" and rows or columns
     if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index >= limit then return end
     local gaps = {}
     for boundary, value in pairs(profile[field]) do gaps[boundary] = value end

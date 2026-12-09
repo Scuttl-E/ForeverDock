@@ -5,7 +5,9 @@ local defaultCenterGap = 0.5
 local defaultUpperCenterGap = 0
 local defaultIconSize, defaultPadding = 85, 3
 local minimumTooltipWidth, raisedTooltipWidth = 180, 260
-local maxFloatingButtons = 14
+-- Keep the original two storage slots for each role. New slots use the unclaimed tail.
+local floatingStorageSlots = { offense = { 1, 2, 5, 6, 7, 8 }, healing = { 3, 4, 9, 10, 11, 12 } }
+local maxFloatingButtons = 12 + #floatingStorageSlots.offense
 local extensionEdges = { left = true, right = true, top = true, bottom = true }
 local dockedBars = {
     { key = "bottomLeft", label = "Bottom left", bar = 1 },
@@ -157,6 +159,18 @@ local function GetCombatExtension(settings)
     return count, extensionEdges[edge] and edge or "right"
 end
 
+local function GetCombatGapAxes(settings, extraCount)
+    local _, rows, columns = GetCombatShape(settings)
+    local extra, edge = GetCombatExtension(settings)
+    if extraCount ~= nil then extra = extraCount end
+    if edge == "left" or edge == "right" then
+        columns = columns + ceil(extra / rows)
+    else
+        rows = rows + ceil(extra / columns)
+    end
+    return rows, columns
+end
+
 local function UsesFloatingStorage(profile)
     return GetCombatShape(profile) + GetCombatExtension(profile) > 12
 end
@@ -195,11 +209,15 @@ local function IsNativeBar(settings, number)
     return reserved
 end
 
+local function CombatGap(configuredGaps, index, defaultGap)
+    local configured = type(configuredGaps) == "table" and configuredGaps[index] or nil
+    return CombatInteger(configured, 0, 64, defaultGap)
+end
+
 local function CombatAxis(count, buttonSize, defaultGap, configuredGaps)
     local starts, gaps = { 0 }, {}
     for index = 1, count - 1 do
-        local configured = type(configuredGaps) == "table" and configuredGaps[index] or nil
-        local gap = CombatInteger(configured, 0, 64, defaultGap)
+        local gap = CombatGap(configuredGaps, index, defaultGap)
         gaps[index] = gap
         starts[index + 1] = starts[index] + buttonSize + gap
     end
@@ -248,20 +266,23 @@ local function LayoutCombatBar(settings, width, height, bottom, originY, buttonS
         local vertical = extensionEdge == "left" or extensionEdge == "right"
         local positive = extensionEdge == "right" or extensionEdge == "top"
         local starts = vertical and yStarts or xStarts
-        local step = (positive and 1 or -1) * (buttonSize + defaultGap)
+        local gaps = vertical and columnGaps or rowGaps
+        local configured = vertical and settings.combatColumnGaps or settings.combatRowGaps
+        local boundary = vertical and columns or rows
         local edge
-        if vertical then
-            edge = positive and maxX + defaultGap or minX + step
-        else
-            edge = positive and maxY + defaultGap or minY + step
-        end
+        if vertical then edge = positive and maxX or minX
+        else edge = positive and maxY or minY end
         for first = 1, extraCount, #starts do
+            local gap = CombatGap(configured, boundary, defaultGap)
+            gaps[boundary] = gap
+            boundary = boundary + 1
+            edge = positive and edge + gap or edge - buttonSize - gap
             local laneCount = min(#starts, extraCount - first + 1)
             local start = floor((#starts - laneCount) / 2) + 1
             for i = start, start + laneCount - 1 do
                 if vertical then AddButton(edge, starts[i]) else AddButton(starts[i], edge) end
             end
-            edge = edge + step
+            if positive then edge = edge + buttonSize end
         end
     end
 
@@ -306,6 +327,7 @@ local function LayoutCombatBar(settings, width, height, bottom, originY, buttonS
         hideEmpty = settings.combatHideEmpty == true,
         buttonSize = buttonSize * fit,
         gap = defaultGap * fit,
+        requestedGap = defaultGap,
         positions = positions,
         columnGaps = columnGaps,
         rowGaps = rowGaps,
@@ -583,6 +605,7 @@ Dock.Layout = {
     Managed = Managed,
     IsNativeBar = IsNativeBar,
     MaxFloatingButtons = maxFloatingButtons,
+    FloatingStorageSlots = floatingStorageSlots,
     DefaultCenterGap = defaultCenterGap,
     DefaultUpperCenterGap = defaultUpperCenterGap,
     DockedBars = dockedBars,
@@ -595,5 +618,6 @@ Dock.Layout = {
     GetCombatSize = GetCombatSize,
     GetCombatShape = GetCombatShape,
     GetCombatExtension = GetCombatExtension,
+    GetCombatGapAxes = GetCombatGapAxes,
     GetChatHeight = GetChatHeight,
 }

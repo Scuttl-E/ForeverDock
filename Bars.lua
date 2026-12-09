@@ -386,7 +386,7 @@ function Bars:CheckStorageBar(number, existing)
         local enabled = Settings.GetValue("PROXY_SHOW_ACTIONBAR_" .. number)
         if isSecret(enabled) or enabled then return nil, "Turn off Action Bar " .. number .. " in WoW's settings first." end
     end
-    if not existing then return Dock.ActionButtons:CheckStorageSlots(number) end
+    if not existing then return Dock.ActionButtons:CheckStorageSlots(number, 1, 4) end
     return true
 end
 
@@ -405,7 +405,7 @@ function Bars:Validate(layout, offenseNumber, healingNumber, settings)
     for number, rect in pairs(layout.bars) do
         if not rows[number] or not _G[names[number]] then return nil, "A native action bar is unavailable." end
         local floating = number == offenseNumber or number == healingNumber
-        if type(rect.count) ~= "number" or rect.count < 1 or rect.count > (floating and 14 or 12) or rect.count % 1 ~= 0
+        if type(rect.count) ~= "number" or rect.count < 1 or rect.count > (floating and Dock.Layout.MaxFloatingButtons or 12) or rect.count % 1 ~= 0
             or type(rect.buttonSize) ~= "number" or rect.buttonSize <= 0 then
             return nil, "Invalid action bar size or count."
         end
@@ -414,7 +414,7 @@ function Bars:Validate(layout, offenseNumber, healingNumber, settings)
             if rect.count > 12 then
                 needsStorage = true
                 if not rect.storageBar or rect.storageBar ~= layout.storageBar
-                    or rect.storageFirst ~= (number == offenseNumber and 1 or 3) then
+                    or rect.storageRole ~= (number == offenseNumber and "offense" or "healing") then
                     return nil, "The floating grid is missing valid storage for its extra actions."
                 end
             end
@@ -443,7 +443,7 @@ end
 local function SameButtonLayout(previous, rect)
     if not previous or previous.count ~= rect.count or previous.buttonSize ~= rect.buttonSize
         or previous.gap ~= rect.gap or previous.storageBar ~= rect.storageBar
-        or previous.storageFirst ~= rect.storageFirst then return false end
+        or previous.storageRole ~= rect.storageRole then return false end
     local before, after = previous.positions, rect.positions
     if not before or not after then return before == after end
     for i, p in ipairs(after) do
@@ -508,6 +508,7 @@ function Bars:Apply(layout, settings)
     local healingNumber = split and Dock.Layout.GetFloatingSource(settings, "healing") or nil
     local valid, problem = self:Validate(layout, offenseNumber, healingNumber, settings)
     if not valid then return nil, problem end
+    Dock.ActionButtons:SetHideMacroNames(settings.hideMacroNames == true)
     if offense ~= rows[offenseNumber] or healing ~= rows[healingNumber] then
         -- Drop the old secure references before any holder can change roles.
         -- Reregistering also applies the current target to the new holders.

@@ -1701,11 +1701,21 @@ local function BuildQuickPage(page)
     local warning = Label(components, "", 223, 147, 199)
     warning:SetHeight(43)
 
-    local bars = Group(245, 175)
+    local bars = Group(245, 207)
     Divider(bars, 0)
     Label(bars, "Docked action bars", 14, 6, 200, "GameFontNormal")
     local refreshRows = DockRowMenus(bars, 33, 60, 87, 114)
     Button(bars, "Action bar assignments", 140, 144, 180, function() SetPage("assign") end):SetHeight(26)
+    Label(bars, "Show macro names", 14, 180, 123)
+    local macroNames = Dock.Theme.ComponentSwitch(bars)
+    Place(macroNames, bars, 140, 175, 52, 26)
+    macroNames:SetScript("OnClick", function()
+        Dock:SetHideMacroNames(settings.hideMacroNames ~= true)
+    end)
+    controls[#controls + 1] = function(editable)
+        macroNames:SetEnabled(editable)
+        Dock.Theme.SetSwitch(macroNames, settings.hideMacroNames ~= true)
+    end
 
     local profiles = Group(0, 138)
     local refreshProfiles = BuildProfileControls(profiles)
@@ -1776,7 +1786,7 @@ local function BuildAssignments(page)
     return function(rebuild)
         for _, update in ipairs(rows) do update(rebuild) end
         local reserved = currentLayout and currentLayout.storageBar
-        storage:SetText(reserved and ("Buttons 13–14 use spare slots on WoW Action Bar " .. reserved .. ".")
+        storage:SetText(reserved and ("Extra buttons use spare slots on WoW Action Bar " .. reserved .. ".")
             or Dock:GetFloatingStorageIssue() or "Extra-slot storage: unused.")
         local free = {}
         for _, number in ipairs(Dock.Layout.AssignableBars) do
@@ -2030,13 +2040,13 @@ end
 local function AddCombatGapColumn(parent, axis, x, heading)
     Label(parent, heading, x, 43, 190, "GameFontNormalSmall")
     combatGrid.gaps[axis] = {}
-    for index = 1, 11 do
+    for index = 1, Dock.Layout.MaxFloatingButtons - 1 do
         local gapIndex = index
         local row = CreateFrame("Frame", nil, parent)
         Place(row, parent, x, gapRowsY + (index - 1) * gridGapStep, 198, gridGapStep)
-        Label(row, ("After %s %d"):format(axis, index), 0, 1, 94)
+        local label = Label(row, "", 0, 1, 94)
         combatGrid.gaps[axis][index] = {
-            frame = row,
+            frame = row, label = label,
             counter = Counter(row, 94, 0, 104, function(step)
                 Dock:AdjustCombatGap(axis, gapIndex, step, editedBar)
             end),
@@ -2100,7 +2110,7 @@ local function BuildCombatGridPage()
     local gaps = CreateFrame("Frame", nil, gridPage)
     combatGrid.gapPanel = gaps
     Label(gaps, "Block spacing", 14, 0, 408, "GameFontNormal")
-    Label(gaps, "Widen a gap to move the columns to its right or the rows above it.", 14, 20, 408)
+    Label(gaps, "Adjust gaps between rows and columns, including the extra slots.", 14, 20, 408)
     AddCombatGapColumn(gaps, "column", 14, "Column gaps")
     AddCombatGapColumn(gaps, "row", 224, "Row gaps")
     combatGrid.noColumns = Label(gaps, "Single column", 14, gapRowsY, 190)
@@ -2133,8 +2143,9 @@ local function RefreshCombatGrid()
     end
     local profile = FloatingSettings()
     local count, rows, columns = Dock.Layout.GetCombatShape(profile)
-    local extra = Dock.Layout.GetCombatExtension(profile)
+    local extra, edge = Dock.Layout.GetCombatExtension(profile)
     local grid = FloatingGrid()
+    local gapRows, gapColumns = Dock.Layout.GetCombatGapAxes(profile, grid and grid.extraCount)
     local total = grid and grid.count or count + extra
     SetCounter(combatGrid.count, tostring(count), count > 1, count < 12)
     SetCounter(combatGrid.rows, tostring(rows), rows > 1, rows < count)
@@ -2152,19 +2163,25 @@ local function RefreshCombatGrid()
     local issue = total < count + extra and Dock:GetFloatingStorageIssue()
     combatGrid.storageIssue:SetText(issue or "")
     local gapsY = gridGapsY + (issue and 23 or 0)
-    local gapsHeight = gapRowsY + math.max(1, rows - 1, columns - 1) * gridGapStep
+    local gapsHeight = gapRowsY + math.max(1, gapRows - 1, gapColumns - 1) * gridGapStep
     combatGrid.gapPanel:ClearAllPoints()
     Place(combatGrid.gapPanel, gridPage, 0, gapsY, panelWidth, gapsHeight)
     local size, sizeLimits = profile.combatSize, Dock.Layout.DockedBarLimits.size
     SetCounter(combatGrid.size, size .. "%", size > sizeLimits[1], size < sizeLimits[2])
     combatGrid.hideEmpty:SetText(profile.combatHideEmpty and "Hide empty slots: On" or "Hide empty slots: Off")
-    combatGrid.noColumns:SetShown(columns == 1)
-    combatGrid.noRows:SetShown(rows == 1)
-    local function RefreshGaps(axis, total, values, actual)
+    combatGrid.noColumns:SetShown(gapColumns == 1)
+    combatGrid.noRows:SetShown(gapRows == 1)
+    local function RefreshGaps(axis, total, base, values, actual, reverse)
         for index, gap in ipairs(combatGrid.gaps[axis]) do
             gap.frame:SetShown(index < total)
             if index < total then
-                local requested = values and values[index] or grid and grid.gap
+                if reverse and index >= base then
+                    gap.label:SetText(index == base and ("Before %s 1"):format(axis)
+                        or ("Beyond extra %d"):format(index - base))
+                else
+                    gap.label:SetText(("After %s %d"):format(axis, index))
+                end
+                local requested = values and values[index] or grid and grid.requestedGap
                 local applied = actual and actual[index] or requested
                 local display = applied and FormatUnits(applied) or "Auto"
                 if requested and applied and math.abs(requested - applied) > 0.01 then
@@ -2174,8 +2191,8 @@ local function RefreshCombatGrid()
             end
         end
     end
-    RefreshGaps("column", columns, profile.combatColumnGaps, grid and grid.columnGaps)
-    RefreshGaps("row", rows, profile.combatRowGaps, grid and grid.rowGaps)
+    RefreshGaps("column", gapColumns, columns, profile.combatColumnGaps, grid and grid.columnGaps, edge == "left")
+    RefreshGaps("row", gapRows, rows, profile.combatRowGaps, grid and grid.rowGaps, edge == "bottom")
     combatGrid.button = math.min(combatGrid.button, total)
     combatGrid.nudgeHint:SetText(extra > 0 and "Extra slots appear blue in the preview."
         or "Numbered left to right, from the bottom row.")

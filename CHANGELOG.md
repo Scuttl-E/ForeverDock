@@ -1,3 +1,9 @@
+## 0.5.0 Beta 12
+
+- Offensive and Support bars now each support six extra slots, for up to 18 buttons per bar. Existing extra slots keep their assigned actions.
+- Adjust the gaps between every row and column in the situational bar grid, including extra slots.
+- Turn off **Show macro names** in Quick Setup to hide macro labels on docked and situational action buttons.
+
 ## 0.5.0 Beta 11
 
 - Fixed a source of repeated Lua errors in battlegrounds by letting WoW display chat messages directly. Chat Feed alerts and unread counts are preserved, and short channel labels now apply to the Chat Feed.

@@ -3,7 +3,6 @@ local ActionButtons = {}
 Dock.ActionButtons = ActionButtons
 
 local slotsPerBar = 12
-local floatingStorageSlots = 4
 -- Blizzard MultiActionBars.lua defines the native page for each multibar.
 local pages = { 1, 6, 5, 3, 4, 13, 14, 15 }
 local rows = {}
@@ -37,12 +36,13 @@ local interface = select(4, GetBuildInfo())
 local useForeverLoC = interface >= 16001 and interface < 20000
     and C_ActionBar.GetActionLossOfControlCooldownInfo
 local keysPending, lockPending, gridPending
+local hideMacroNames = false
 local isSecret = issecretvalue or function() return false end
 
-function ActionButtons:CheckStorageSlots(number)
+function ActionButtons:CheckStorageSlots(number, first, last)
     local row = rows[number]
     if not row then return nil, "Extra button storage is unavailable." end
-    for slot = row.firstSlot, row.firstSlot + floatingStorageSlots - 1 do
+    for slot = row.firstSlot + first - 1, row.firstSlot + last - 1 do
         local ok, hasAction = false, nil
         if type(HasAction) == "function" then
             ok, hasAction = pcall(HasAction, slot)
@@ -54,7 +54,7 @@ function ActionButtons:CheckStorageSlots(number)
         if not ok or isSecret(hasAction) or type(hasAction) ~= "boolean" then
             return nil, "Could not check the actions already on Bar " .. number .. "."
         end
-        if hasAction then return nil, "The first four slots on Action Bar " .. number .. " already contain actions." end
+        if hasAction then return nil, ("Slots %d–%d on WoW Action Bar %d already contain actions."):format(first, last, number) end
     end
     return true
 end
@@ -78,6 +78,7 @@ local function ButtonConfig(row, command)
         flyoutDirection = row.flyoutDirection,
         actionButtonUI = true,
         spellCastVFX = true,
+        hideElements = { macro = hideMacroNames },
         colors = { range = { 0.65, 0.35, 0.35 } },
         text = {
             hotkey = { font = FontDefinition(NumberFontNormalSmallGray), position = { offsetX = -4, offsetY = -5 } },
@@ -90,8 +91,17 @@ end
 local function RefreshConfig(row, button)
     local showGrid = row == editingRow or not row.hideEmpty or KeybindFrames_InQuickKeybindMode() == true
     if button.config.showGrid ~= showGrid or button.config.flyoutDirection ~= row.flyoutDirection
-        or button.config.keyBoundTarget ~= button.fdCommand then
+        or button.config.keyBoundTarget ~= button.fdCommand
+        or button.config.hideElements.macro ~= hideMacroNames then
         button:UpdateConfig(ButtonConfig(row, button.fdCommand))
+    end
+end
+
+function ActionButtons:SetHideMacroNames(hidden)
+    if hideMacroNames == hidden then return end
+    hideMacroNames = hidden
+    for _, row in ipairs(rows) do
+        for index = 1, row.count do RefreshConfig(row, row.buttons[index]) end
     end
 end
 
@@ -202,7 +212,7 @@ function ActionButtons:Place(holder, number, rect)
         local source, sourceIndex = row, index
         if index > slotsPerBar then
             source = rows[rect.storageBar]
-            sourceIndex = rect.storageFirst + index - slotsPerBar - 1
+            sourceIndex = Dock.Layout.FloatingStorageSlots[rect.storageRole][index - slotsPerBar]
         end
         local command = source.command .. sourceIndex
         local slot = source.firstSlot + sourceIndex - 1
