@@ -1,3 +1,7 @@
+## 0.5.0 Beta 11
+
+- Fixed a source of repeated Lua errors in battlegrounds by letting WoW display chat messages directly. Chat Feed alerts and unread counts are preserved, and short channel labels now apply to the Chat Feed.
+
 ## 0.5.0 Beta 10
 
 - Fixed a Lua error that could occur when WoW processed chat during dungeon fights. Loot alerts, channel notices and unread counts still work through the Chat Feed.

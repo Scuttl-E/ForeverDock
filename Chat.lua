@@ -669,7 +669,9 @@ local function WatchChattynatorMessages(frame)
 end
 
 local function NativeChatInputActive()
-    for _, frame in ipairs(GENERAL_CHAT_DOCK.DOCKED_CHAT_FRAMES or { GENERAL_CHAT_DOCK.primary }) do
+    local state = original and original.native
+    if not state then return false end
+    for frame in pairs(state.windows) do
         local input = frame.editBox
         if input and input:HasFocus() then return true end
         if input and input:IsVisible() then

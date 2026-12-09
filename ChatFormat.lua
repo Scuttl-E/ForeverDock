@@ -243,12 +243,13 @@ local deliveryHooks = setmetatable({}, { __mode = "k" })
 
 local function AddWindow(frame)
     if windows[frame] or type(frame.AddMessage) ~= "function" then return end
-    local state = { original = frame.AddMessage, active = true }
-    if not deliveryHooks[frame] and type(frame.MessageEventHandler) == "function" then
-        deliveryHooks[frame] = true
+    windows[frame] = {}
+    if deliveryHooks[frame] then return end
+    deliveryHooks[frame] = true
+    if type(frame.MessageEventHandler) == "function" then
         hooksecurefunc(frame, "MessageEventHandler", function(self, event, message)
             local state = windows[self]
-            if not state or not state.active then return end
+            if not state then return end
             local delivery = state.unclassified
             state.unclassified = nil
             if not delivery or isSecret(event) or type(event) ~= "string"
@@ -264,8 +265,10 @@ local function AddWindow(frame)
             NotifyDelivery(self, delivery.message, source, true, wake, event, nil, delivery.r, delivery.g, delivery.b)
         end)
     end
-    state.format = function(self, message, ...)
-        if state.active then
+    -- Never replace AddMessage. The native renderer must keep its secure call path.
+    hooksecurefunc(frame, "AddMessage", function(self, message, ...)
+        local state = windows[self]
+        if state then
             -- Blizzard passes RGB, the chat type ID, history IDs, then the live event and its arguments.
             local typeID, accessID, historyTypeID, event, eventArgs = select(4, ...)
             local source = DeliverySource(typeID, accessID, historyTypeID, event)
@@ -290,14 +293,10 @@ local function AddWindow(frame)
             end
             if unread or wake then
                 local r, g, b = ...
-                return NotifyDelivery(self, message, source, unread, wake, event, eventArgs, r, g, b,
-                    state.original(self, message, ...))
+                return NotifyDelivery(self, message, source, unread, wake, event, eventArgs, r, g, b)
             end
         end
-        return state.original(self, message, ...)
-    end
-    windows[frame] = state
-    frame.AddMessage = state.format
+    end)
 end
 
 local function SetMessageVisibility(frame, state, keepVisible)
@@ -323,8 +322,6 @@ function ChatFormat:SetWindows(docked, keepVisible)
     for frame, state in pairs(windows) do
         if not wanted[frame] then
             SetMessageVisibility(frame, state, false)
-            state.active = false
-            if frame.AddMessage == state.format then frame.AddMessage = state.original end
             windows[frame] = nil
         end
     end
