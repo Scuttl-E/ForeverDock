@@ -1,3 +1,7 @@
+## 0.5.0 Beta 10
+
+- Fixed a Lua error that could occur when WoW processed chat during dungeon fights. Loot alerts, channel notices and unread counts still work through the Chat Feed.
+
 ## 0.5.0 Beta 9
 
 - Fixed missing minimap terrain in some cities by keeping the map at full opacity while ForeverDock controls it. Turning the component off restores WoW's original opacity settings.

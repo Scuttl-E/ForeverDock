@@ -239,37 +239,49 @@ local function CompactMessage(message, event, eventArgs)
     return message:sub(1, timestampLength) .. shortPrefix .. text:sub(#prefix + 1)
 end
 
+local deliveryHooks = setmetatable({}, { __mode = "k" })
+
 local function AddWindow(frame)
     if windows[frame] or type(frame.AddMessage) ~= "function" then return end
     local state = { original = frame.AddMessage, active = true }
-    -- Loot receipts can arrive without an identifying type ID. Channel notices can
-    -- look identical to history copies. Keep their event while this tab delivers it.
-    if type(frame.MessageEventHandler) == "function" then
-        state.originalHandler = frame.MessageEventHandler
-        state.handler = function(self, event, ...)
-            if not state.active or isSecret(event) or type(event) ~= "string"
-                or event:sub(1, 9) ~= "CHAT_MSG_" then
-                return state.originalHandler(self, event, ...)
-            end
+    if not deliveryHooks[frame] and type(frame.MessageEventHandler) == "function" then
+        deliveryHooks[frame] = true
+        hooksecurefunc(frame, "MessageEventHandler", function(self, event, message)
+            local state = windows[self]
+            if not state or not state.active then return end
+            local delivery = state.unclassified
+            state.unclassified = nil
+            if not delivery or isSecret(event) or type(event) ~= "string"
+                or event:sub(1, 9) ~= "CHAT_MSG_" then return end
             local source = sourcesByKind[event:sub(10)]
-            if source ~= "loot" and source ~= "notice" and not state.liveEvent then
-                return state.originalHandler(self, event, ...)
-            end
-            local previous = state.liveEvent
-            state.liveEvent = event
-            local ok, handled = pcall(state.originalHandler, self, event, ...)
-            state.liveEvent = previous
-            if not ok then error(handled, 0) end
-            return handled
-        end
-        frame.MessageEventHandler = state.handler
+            if source == "loot" then
+                -- Bare receipts still contain the event text, possibly after a timestamp.
+                if isSecret(message) or type(message) ~= "string" or message == ""
+                    or delivery.message:sub(-#message) ~= message then return end
+            elseif source ~= "notice" then return end
+            local key = Dock.Chat:ShouldNotifyTab(self)
+            local wake = key and Dock.Chat:WakeSourceEnabled(source) and key
+            NotifyDelivery(self, delivery.message, source, true, wake, event, nil, delivery.r, delivery.g, delivery.b)
+        end)
     end
     state.format = function(self, message, ...)
         if state.active then
             -- Blizzard passes RGB, the chat type ID, history IDs, then the live event and its arguments.
             local typeID, accessID, historyTypeID, event, eventArgs = select(4, ...)
-            if not isSecret(event) and event == nil then event = state.liveEvent end
             local source = DeliverySource(typeID, accessID, historyTypeID, event)
+            state.unclassified = nil
+            if (not source or source == "addon") and not isSecret(event) and event == nil
+                and not isSecret(message) and type(message) == "string" then
+                local r, g, b = ...
+                state.unclassified = { message = message, r = r, g = g, b = b }
+                if not state.clearDeliveryQueued then
+                    state.clearDeliveryQueued = true
+                    C_Timer.After(0, function()
+                        state.unclassified, state.clearDeliveryQueued = nil, nil
+                    end)
+                end
+                -- Preserve standalone add-on delivery below. Bare loot is recovered by the secure post-hook.
+            end
             local unread = ChatFormat:IsUnreadSource(source)
             local key = Dock.Chat:ShouldNotifyTab(self)
             local wake = key and IsIncoming(self, source, message, typeID, accessID, historyTypeID, event, eventArgs) and key
@@ -313,7 +325,6 @@ function ChatFormat:SetWindows(docked, keepVisible)
             SetMessageVisibility(frame, state, false)
             state.active = false
             if frame.AddMessage == state.format then frame.AddMessage = state.original end
-            if state.handler and frame.MessageEventHandler == state.handler then frame.MessageEventHandler = state.originalHandler end
             windows[frame] = nil
         end
     end
