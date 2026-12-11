@@ -344,6 +344,27 @@ function Player:UpdateXP()
     UpdateMeter(self.xp, XP or "XP", UnitXP(unit), UnitXPMax(unit))
 end
 
+-- The Blizzard template expects to read the interrupter's name in secure code.
+-- This dock-owned instance can receive restricted names and class tokens in PvP.
+local function CastInterruptText(_, guid)
+    local interrupted = INTERRUPTED or "Interrupted"
+    if isSecret(guid) or type(guid) ~= "string" or guid == "" or not UnitNameFromGUID then
+        return interrupted
+    end
+    local name = UnitNameFromGUID(guid)
+    if isSecret(name) or type(name) ~= "string" or name == "" or not SPELL_INTERRUPTED_BY then
+        return interrupted
+    end
+    if UnitClassFromGUID and RAID_CLASS_COLORS then
+        local _, class = UnitClassFromGUID(guid)
+        if not isSecret(class) and type(class) == "string" then
+            local color = RAID_CLASS_COLORS[class]
+            if color then name = color:WrapTextInColorCode(name) end
+        end
+    end
+    return SPELL_INTERRUPTED_BY:format(name)
+end
+
 -- Use Blizzard's independent casting template. The stock bar remains in its
 -- original Edit Mode position and keeps its original frame-manager registration.
 local function RestoreCastBar(self)
@@ -364,6 +385,7 @@ local function PlaceCastBar(self, rect)
         self.castAnchor = CreateFrame("Frame", nil, Dock.Canvas)
         self.castAnchor:EnableMouse(false)
         self.cast = CreateFrame("StatusBar", "ForeverDockPlayerCastBar", self.castAnchor, "CastingBarFrameTemplate")
+        self.cast.GetInterruptText = CastInterruptText
         self.cast:SetLook("CLASSIC")
         self.cast.showIcon = false
         self.cast.Icon:Hide()
@@ -701,7 +723,12 @@ function Player:Apply(layout, immersive)
         self.xp.label:SetShown(layout.xp.height >= 12)
     end
 
-    if layout.xp then self.xp:SetShown(Dock.NativeStatus:Apply()) else Dock.NativeStatus:Relinquish() end
+    if layout.honor then
+        self.honor = self.honor or NewMeter(0.80, 0.43, 0.16)
+        Dock.Place(self.honor, layout.honor)
+        PlaceResourceMeter(self.honor, layout.honor)
+    end
+    if layout.xp then self.xp:SetShown(Dock.NativeStatus:Apply(self.honor)) else Dock.NativeStatus:Relinquish() end
     PlaceCastBar(self, layout.cast)
     local barAreas, barFrames = { layout.health, layout.mana }, { self.health, self.mana }
     if self.stockCast then

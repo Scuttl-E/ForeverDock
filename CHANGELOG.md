@@ -1,3 +1,12 @@
+## 0.5.0 Beta 13
+
+- **Situational layouts** puts shared visibility settings above the Offensive, Support and Timers tabs. Preview each layout together, drag individual pieces or move the whole layout, and resize it as a group.
+- Add optional player and target frames to your situational layouts. Friendly and enemy targets have distinct colours. Position and resize the frames, show buffs and debuffs in a simplified icon strip, and choose whether to keep WoW’s target frame alongside them.
+- Position and resize cooldowns, tracked buffs and swing timers from the Timers tab. Link them to Offensive or Support, or use WoW’s visibility. Preview your configured cooldown icons or a sample swing bar. The preview accounts for the space WoW reserves around a single cooldown icon.
+- Battleground Honour progress now appears above the dock’s health bar.
+- Fixed a PvP cast-bar error when WoW hides the interrupter’s name, and removed hooks into Blizzard’s cooldown items that could interfere with aura updates on entering combat.
+- ForeverDock now clears its preview and restores the dock when WoW closes Edit Mode without sending the usual exit event.
+
 ## 0.5.0 Beta 12
 
 - Offensive and Support bars now each support six extra slots, for up to 18 buttons per bar. Existing extra slots keep their assigned actions.

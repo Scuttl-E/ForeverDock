@@ -335,6 +335,29 @@ local function LayoutCombatBar(settings, width, height, bottom, originY, buttonS
     }, groupOffsets
 end
 
+local function SituationalTransform(settings, role)
+    local group = settings.situationalGroups and settings.situationalGroups[role]
+    group = type(group) == "table" and group or {}
+    return CombatInteger(group.scale, 50, 150, 100) / 100,
+        CombatInteger(group.x, -2000, 2000, 0), CombatInteger(group.y, -2000, 2000, 0)
+end
+
+local function TransformSituationalBar(rect, settings, role, width, height)
+    local factor, x, y = SituationalTransform(settings, role)
+    if factor == 1 and x == 0 and y == 0 then return end
+    rect.x = width / 2 + (rect.x - width / 2) * factor + x
+    rect.y = height / 2 + (rect.y - height / 2) * factor + y
+    for _, key in ipairs({ "width", "height", "buttonSize", "gap", "combatShift", "travelShift" }) do
+        rect[key] = rect[key] * factor
+    end
+    for _, offsets in ipairs({ rect.positions, rect.buttonOffsets }) do
+        for _, point in ipairs(offsets) do point.x, point.y = point.x * factor, point.y * factor end
+    end
+    for _, gaps in ipairs({ rect.columnGaps, rect.rowGaps }) do
+        for index, gap in ipairs(gaps) do gaps[index] = gap * factor end
+    end
+end
+
 local function Compute(width, height, settings)
     width, height = floor(width), floor(height)
     settings = settings or {}
@@ -472,6 +495,7 @@ local function Compute(width, height, settings)
         portraitClearance - layout.portrait.nameWidth / 2 + layout.portrait.tabOverlap - Size(5))
     layout.portrait.tabHeight = meterY - layout.portrait.y - 1 - Size(2) - layout.portrait.tabLift
     layout.health = Rect(centerX - portraitInset - plateWidth, meterY, plateWidth, plateHeight)
+    layout.honor = Rect(layout.health.x, layout.upperDeck.y + layout.upperDeck.height, plateWidth, plateHeight)
     layout.mana = Rect(centerX + portraitInset, meterY, plateWidth, plateHeight)
     local castX = layout.health.x + Size(4)
     local castWidth = min(Size(222), max(1, floor(centerX - portraitClearance - castX)))
@@ -593,11 +617,17 @@ local function Compute(width, height, settings)
         if not layout.bars[source] then return end
     end
 
+    for _, role in ipairs({ "offense", "healing" }) do
+        if RoleEnabled(settings, role) then
+            TransformSituationalBar(layout.bars[GetFloatingSource(settings, role)], settings, role, width, height)
+        end
+    end
     return layout
 end
 
 Dock.Layout = {
     Compute = Compute,
+    SituationalTransform = SituationalTransform,
     ImmersiveActive = function(settings)
         return settings.immersiveMode == true
             and (settings.immersivePauseInCombat == false or not InCombatLockdown())

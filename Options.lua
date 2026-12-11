@@ -16,10 +16,9 @@ local partyCompassToggle, partyArrowColours, partyNameLength, partyBadgeSize
 local wholeOpacity, partOpacity, refreshDockedSection
 local sections = {
     { "Dock", { "quick", "Quick setup" }, { "center", "Center dock" }, { "immersive", "Immersive Mode" }, { "assign", "Bar assignments" },
-        { "combat", "Situational action bars" }, { "party", "Party tracker" } },
+        { "combat", "Situational layouts" }, { "party", "Party tracker" } },
     { "Panels", { "chat", "Chat" }, { "tracker", "Quest tracker module" }, { "objective", "Objective tracker" }, { "minimap", "Minimap" },
         { "meter", "Damage meter" }, { "tooltips", "Tooltips" } },
-    { "Timers", { "timers", "Cooldowns & timers" } },
 }
 local pages = {}
 local activePage = "quick"
@@ -45,7 +44,8 @@ local playerLevels, classColours
 local chatGeometryRows, resetChatGeometry = {}, nil
 local dockedRows = {}
 local upperGap, lowerGap, verticalOffset, horizontalOffset, combatBackground
-local floatingEditor, floatingControls, visibilityControls, editedBarDropdown, floatingDisplayDropdown
+local floatingEditor, floatingControls, visibilityControls, floatingDisplayDropdown
+local layoutEditor = { view = "bar", sections = {}, tabs = {}, detailTabs = {} }
 local sourceDropdown, visibilityHint, inactiveBarHint, targetRules
 local enableBars, combatToggles = {}, {}
 local floatingOpacityHint, floatingLayout
@@ -299,11 +299,20 @@ local function CloseOpacityRules()
     ruleEditor.frame:Hide()
 end
 
+function Options.SetLayoutPreview(role)
+    if role and not Dock:CanEditFloatingOpacity() then return false end
+    Dock.Bars:SetEditingRole(role and Dock.Bars:GetCombatContainer(role) and role or nil)
+    Options.layoutPreview = role
+    Dock.TimerVisibility:SetLayoutPreview(role)
+    Dock.SituationalFrames:SetPreview(role)
+    return true
+end
+
 local function SetPage(page)
-    if activePage == "combat" and page ~= "combat" and Dock.Bars:GetEditingRole() then
-        Dock.Bars:SetEditingRole(nil)
-        Options:Refresh(settings)
+    if activePage == "combat" and page ~= "combat" and Options.layoutPreview then
+        Options.SetLayoutPreview(nil)
     end
+    if activePage == "combat" and page ~= "combat" then Dock.TimerVisibility:SetSelectedPreview(nil) end
     CloseOpacityRules()
     activePage = page
     for key, section in pairs(pages) do
@@ -312,6 +321,7 @@ local function SetPage(page)
     end
     if page == "center" then refreshDockedSection() end
     if page == "chat" then Options:RefreshChatTabChoices() end
+    if page == "combat" then Options:Refresh(settings) end
     UpdatePanelSize()
     pages[page].scroll:SetVerticalScroll(0)
 end
@@ -1334,44 +1344,79 @@ local function BuildObjectivePage(page)
     return 351 + controls:GetHeight() + 8
 end
 
-local function BuildTimerVisibilityPage(page)
-    Label(page, "When timers show", 14, 42, 408, "GameFontNormal")
-    Label(page, "Timers can follow the visibility of a situational action bar.", 14, 64, 408)
-    Label(page, "Set that timer to Always in WoW for this to work.", 14, 84, 408)
-    Label(page, "Enable the bar you want the timer to follow.", 14, 104, 408)
-    Label(page, "Move and resize timers in WoW Edit Mode.", 14, 124, 408)
-    Divider(page, 151)
-
+local function BuildTimerControls(page)
+    local timers = Dock.TimerVisibility
+    local selected = timers.displays[1].key
+    Label(page, "Set up each swing timer or cooldown display.", 14, 0, 408)
+    Label(page, "Choose tracked spells in WoW’s Cooldown Manager.", 14, 26, 408)
+    Label(page, "Enable timers in WoW first. To follow Offensive or Support, set the timer to Always in WoW.", 14, 56, 408):SetHeight(34)
+    local y = 97
+    local dropdown = CreateFrame("DropdownButton", nil, page, "WowStyle1DropdownTemplate")
+    Place(dropdown, page, 195, y, 227, 22)
+    Label(page, "Timer", 14, y, 174)
+    dropdown:SetupMenu(function(_, description)
+        for _, display in ipairs(timers.displays) do
+            description:CreateRadio(display.label, function(key) return selected == key end, function(key)
+                selected = key
+                timers:SetSelectedPreview(nil)
+                Options:Refresh(settings)
+            end, display.key)
+        end
+    end)
+    timerDropdowns[#timerDropdowns + 1] = dropdown
+    y = y + 31
     local choices = {
         { key = "default", label = "Use WoW visibility" },
         { key = "enemy", label = "Follow Offensive" },
         { key = "friendly", label = "Follow Support" },
     }
-    local sections = { { "cooldowns", "Cooldown Manager" }, { "swings", "Swing Timers" } }
-    local y = 159
-    for _, section in ipairs(sections) do
-        Label(page, section[2], 14, y, 200, "GameFontNormalSmall")
-        y = y + 23
-        for _, display in ipairs(Dock.TimerVisibility.displays) do
-            if display.group == section[1] then
-                local key = display.key
-                Label(page, display.label, 14, y + 1, 210)
-                local dropdown = CreateFrame("DropdownButton", nil, page, "WowStyle1DropdownTemplate")
-                Place(dropdown, page, 236, y, 186, 22)
-                dropdown:SetupMenu(function(_, description)
-                    local function IsSelected(value) return Dock:GetTimerVisibility(key) == value end
-                    local function Select(value) Dock:SetTimerVisibility(key, value) end
-                    for _, choice in ipairs(choices) do
-                        description:CreateRadio(choice.label, IsSelected, Select, choice.key)
-                    end
-                end)
-                timerDropdowns[#timerDropdowns + 1] = dropdown
-                y = y + 27
-            end
+    Label(page, "Visibility", 14, y, 174)
+    local visibility = CreateFrame("DropdownButton", nil, page, "WowStyle1DropdownTemplate")
+    Place(visibility, page, 195, y, 227, 22)
+    visibility:SetupMenu(function(_, description)
+        for _, choice in ipairs(choices) do
+            description:CreateRadio(choice.label, function(mode) return Dock:GetTimerVisibility(selected) == mode end,
+                function(mode) Dock:SetTimerVisibility(selected, mode) end, choice.key)
         end
-        y = y + 6
+    end)
+    timerDropdowns[#timerDropdowns + 1] = visibility
+    y = y + 35
+    Label(page, "Position with ForeverDock", 14, y, 174)
+    local placement = Dock.Theme.ComponentSwitch(page)
+    Place(placement, page, 195, y - 3, 52, 26)
+    placement:SetScript("OnClick", function()
+        if timers:SetLayout(selected, not timers:HasLayout(selected)) then Options:Refresh(settings) end
+    end)
+    local preview = Button(page, "Preview timer", 257, y - 3, 165, function()
+        timers:SetSelectedPreview(timers:GetSelectedPreview() ~= selected and selected or nil)
+        Options:Refresh(settings)
+    end)
+    y = y + 32
+    Label(page, "Display size", 14, y, 174)
+    local scale = Counter(page, 195, y - 3, 115, function(step)
+        timers:SetScale(selected, timers:GetScale(selected) + step * 5)
+        Options:Refresh(settings)
+    end)
+    y = y + 32
+    Label(page, "Display opacity", 14, y, 174)
+    local opacity = Counter(page, 195, y - 3, 115, function(step)
+        timers:SetOpacity(selected, timers:GetOpacity(selected) + step * 5)
+        Options:Refresh(settings)
+    end)
+    y = y + 32
+    Label(page, "Drag the preview to move it. Drag its lower-right handle to resize it.", 14, y, 408):SetHeight(34)
+    Options.RefreshTimerControls = function()
+        local enabled, editable = timers:HasLayout(selected), Dock:CanEditFloatingOpacity()
+        local size, alpha = timers:GetScale(selected), timers:GetOpacity(selected)
+        Dock.Theme.SetSwitch(placement, enabled)
+        placement:SetEnabled(editable)
+        visibility:SetEnabled(editable)
+        preview:SetEnabled(editable and enabled)
+        preview:SetText(timers:GetSelectedPreview() and "End preview" or "Preview timer")
+        SetCounter(scale, size .. "%", editable and enabled and size > 50, editable and enabled and size < 200)
+        SetCounter(opacity, alpha .. "%", editable and enabled and alpha > 5, editable and enabled and alpha < 100)
     end
-    return y + 6
+    return y + 38
 end
 
 local function FloatingDropdown(parent, label, y, choices, isSelected, selectValue, labels, available, markDisabled)
@@ -1420,9 +1465,13 @@ local function FloatingSourceMenu(_, description)
 end
 
 local function EditFloatingBar(role)
-    if editedBar ~= role then
-        if Dock.Bars:GetEditingRole() then
-            Dock.Bars:SetEditingRole(Dock.Bars:GetCombatContainer(role) and role or nil)
+    local wasShowingTimers = layoutEditor.showTimers
+    layoutEditor.showTimers = false
+    Dock.TimerVisibility:SetSelectedPreview(nil)
+    if editedBar ~= role or wasShowingTimers then
+        CloseOpacityRules()
+        if Options.layoutPreview then
+            Options.SetLayoutPreview(role)
         end
         editedBar, combatGrid.button = role, 1
         Options:Refresh(settings)
@@ -1796,22 +1845,90 @@ local function BuildAssignments(page)
     end
 end
 
+function Options.BuildSituationalFrameSection(parent, role)
+    local page = CreateFrame("Frame", nil, parent)
+    Place(page, parent, 0, 65, 436, 1)
+    local refreshers, y = {}, 0
+    for _, entry in ipairs(Dock.SituationalFrames.Entries) do
+        if entry.role == role then
+            local key = entry.key
+            Label(page, entry.label, 14, y + 10, 190, "GameFontNormal")
+            local toggle = Dock.Theme.ComponentSwitch(page)
+            Place(toggle, page, 210, y + 7, 52, 26)
+            toggle:SetScript("OnClick", function() Dock:SetSituationalFrame(key, "", settings[key] ~= true) end)
+            refreshers[#refreshers + 1] = function()
+                local editable = Dock:CanEditFloatingOpacity()
+                toggle:SetEnabled(editable)
+                Dock.Theme.SetSwitch(toggle, settings[key] == true)
+            end
+            y = y + 44
+            for _, item in ipairs({ {"Scale", "Size"}, {"X", "Horizontal offset"}, {"Y", "Vertical offset"},
+                {"AuraScale", "Buff and debuff size"} }) do
+                local field, label = item[1], item[2]
+                local scale = field == "Scale" or field == "AuraScale"
+                local function Current() return settings[key .. field] or (scale and 100 or 0) end
+                Label(page, label, 14, y + 1, 175)
+                local counter = Counter(page, 195, y, 115, function(direction)
+                    local step = scale and 5 or (IsShiftKeyDown() and 20 or 1)
+                    Dock:SetSituationalFrame(key, field, Current() + direction * step)
+                end)
+                refreshers[#refreshers + 1] = function()
+                    local value, editable = Current(), Dock:CanEditFloatingOpacity()
+                    SetCounter(counter, scale and (value .. "%") or ("%+d"):format(value),
+                        editable and value > (scale and 50 or -2000), editable and value < (scale and 200 or 2000))
+                end
+                y = y + 27
+            end
+            local function AddSwitch(label, field)
+                Label(page, label, 14, y + 2, 180)
+                local switch = Dock.Theme.ComponentSwitch(page)
+                Place(switch, page, 195, y, 52, 26)
+                switch:SetScript("OnClick", function()
+                    Dock:SetSituationalFrame(key, field, settings[key .. field] ~= true)
+                end)
+                refreshers[#refreshers + 1] = function()
+                    switch:SetEnabled(Dock:CanEditFloatingOpacity())
+                    Dock.Theme.SetSwitch(switch, settings[key .. field] == true)
+                end
+                y = y + 27
+            end
+            AddSwitch("Show buffs and debuffs", "ShowAuras")
+            if entry.unit == "target" then AddSwitch("Keep WoW target frame", "KeepNative") end
+            y = y + 10
+        end
+    end
+    layoutEditor.sections[role] = { frame = page, height = y, refresh = function()
+        for _, refresh in ipairs(refreshers) do refresh() end
+    end }
+end
+
+function layoutEditor.Tab(parent, text, x, y, width, click)
+    local button = Button(parent, text, x, y, width, click)
+    local marker = button:CreateTexture(nil, "OVERLAY")
+    marker:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 5, 2)
+    marker:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -5, 2)
+    marker:SetHeight(2)
+    Dock.Theme.Color(marker, "SetColorTexture", "highlight", 0.95, 0.80, 0.48, 1)
+    button.indicator = marker
+    return button
+end
+
 local function BuildCombatPage(page, groups)
-    Label(page, "Show an extra action bar for your target or while fighting.", 14, 43, 408)
+    Label(page, "Shared bar settings", 14, 42, 280, "GameFontNormal")
     for index, role in ipairs({ "offense", "healing" }) do
         local x = index == 1 and 14 or 224
         Label(page, floatingNames[role] .. " bar", x, 73, 112)
         enableBars[role] = Button(page, "", x + 118, 72, 80, function()
-            ToggleRole(role)
+            if Dock:SetSituationalBarEnabled(role, not Dock.Layout.RoleEnabled(settings, role)) and Options.layoutPreview then
+                Options.SetLayoutPreview(Options.layoutPreview)
+            end
         end)
     end
     visibilityControls = CreateFrame("Frame", nil, page)
     visibilityControls:SetAllPoints(page)
     floatingDisplayDropdown = FloatingDropdown(visibilityControls, "Bar visibility", 102,
         { "targets", "always", "rules", "offense", "healing" }, function(value) return settings.floatingDisplay == value end,
-        function(value)
-            if Dock:SetFloatingDisplay(value) and (value == "offense" or value == "healing") then EditFloatingBar(value) end
-        end, floatingDisplayLabels, function(value)
+        function(value) Dock:SetFloatingDisplay(value) end, floatingDisplayLabels, function(value)
             return value == "always" or value == "targets" or (value == "rules" and settings.offenseBarEnabled ~= settings.healingBarEnabled)
                 or Dock.Layout.RoleEnabled(settings, value)
         end)
@@ -1825,7 +1942,7 @@ local function BuildCombatPage(page, groups)
             function(value) Dock:SetFloatingTarget(target, value) end, nil,
             function(value) return value == "none" or Dock.Layout.RoleEnabled(settings, value) end, true)
     end
-    Label(targetRules, "Also show in combat", 14, 194, 156)
+    Label(targetRules, "In combat with no match", 14, 194, 182)
     for index, role in ipairs({ "offense", "healing" }) do
         combatToggles[role] = Button(targetRules, "", index == 1 and 200 or 314, 193, 108, function()
             Dock:SetFloatingCombat(role, not settings.floatingCombat[role])
@@ -1834,24 +1951,61 @@ local function BuildCombatPage(page, groups)
     visibilityHint = Label(page, "", 14, 224, 408)
     visibilityHint:SetHeight(36)
     visibilityHint:SetJustifyV("TOP")
-    floatingEditor = CreateFrame("Frame", nil, page)
-    Divider(floatingEditor, 0)
-    Label(floatingEditor, "Edit a bar", 14, 7, 200, "GameFontNormal")
-    combatGrid.editToggle = Button(floatingEditor, "Edit on screen", 200, 5, 222, function()
-        if Dock.Bars:GetEditingRole() then
-            Dock.Bars:SetEditingRole(nil)
+    layoutEditor.setup = CreateFrame("Frame", nil, page)
+    Divider(layoutEditor.setup, 0)
+    Label(layoutEditor.setup, "Layout setup", 14, 7, 280, "GameFontNormal")
+    for index, role in ipairs({ "offense", "healing", "timers" }) do
+        layoutEditor.tabs[role] = layoutEditor.Tab(layoutEditor.setup, floatingNames[role] or "Timers",
+            14 + (index - 1) * 139, 32, 130, function()
+                if role ~= "timers" then
+                    EditFloatingBar(role)
+                    return
+                end
+                if layoutEditor.showTimers then return end
+                CloseOpacityRules()
+                Options.SetLayoutPreview(nil)
+                layoutEditor.showTimers = true
+                Options:Refresh(settings)
+            end)
+    end
+    layoutEditor.timers = CreateFrame("Frame", nil, layoutEditor.setup)
+    Place(layoutEditor.timers, layoutEditor.setup, 0, 65, panelWidth, 1)
+    layoutEditor.timerHeight = BuildTimerControls(layoutEditor.timers)
+    floatingEditor = CreateFrame("Frame", nil, layoutEditor.setup)
+    floatingEditor:SetPoint("TOPLEFT", layoutEditor.setup, "TOPLEFT", 0, -65)
+    floatingEditor:SetPoint("BOTTOMRIGHT", layoutEditor.setup, "BOTTOMRIGHT")
+    floatingEditor.title = Label(floatingEditor, "", 14, 7, 124, "GameFontNormal")
+    combatGrid.editToggle = Button(floatingEditor, "Preview layout", 284, 5, 138, function()
+        if Options.layoutPreview then
+            Options.SetLayoutPreview(nil)
         elseif Dock:CanEditFloatingOpacity() then
-            Dock.Bars:SetEditingRole(editedBar)
+            Options.SetLayoutPreview(editedBar)
         end
         Options:Refresh(settings)
     end)
-    editedBarDropdown = FloatingDropdown(floatingEditor, "Bar to edit", 34, { "offense", "healing" },
-        function(value) return editedBar == value end, EditFloatingBar)
-    Label(floatingEditor, "Actions from WoW bar", 14, 63, 182)
+    layoutEditor.dragWhole = Button(floatingEditor, "Drag whole layout", 145, 5, 130, function() end)
+    layoutEditor.dragWhole:RegisterForDrag("LeftButton")
+    layoutEditor.dragWhole:SetScript("OnDragStart", function(self) Dock.SituationalFrames:StartLayoutDrag(self, true) end)
+    layoutEditor.dragWhole:SetScript("OnDragStop", function() Dock.SituationalFrames:FinishLayoutDrag() end)
+    for index, view in ipairs({ "bar", "units" }) do
+        layoutEditor.detailTabs[view] = layoutEditor.Tab(floatingEditor,
+            view == "bar" and "Action bar" or "Unit frames", 14 + (index - 1) * 89, 34, 85, function()
+                CloseOpacityRules()
+                layoutEditor.view = view
+                Options:Refresh(settings)
+            end)
+    end
+    Label(floatingEditor, "Layout size", 200, 36, 96)
+    layoutEditor.scale = Counter(floatingEditor, 308, 34, 114, function(step)
+        local factor = Dock.Layout.SituationalTransform(settings, editedBar)
+        Dock:SetSituationalGroup(editedBar, "scale", math.floor(factor * 100 + 0.5) + 5 * step)
+    end)
+    for _, role in ipairs({ "offense", "healing" }) do Options.BuildSituationalFrameSection(floatingEditor, role) end
+    floatingEditor.sourceLabel = Label(floatingEditor, "Actions from WoW bar", 14, 63, 182)
     sourceDropdown = CreateFrame("DropdownButton", nil, floatingEditor, "WowStyle1DropdownTemplate")
     Place(sourceDropdown, floatingEditor, 200, 62, 222, 22)
     sourceDropdown:SetupMenu(FloatingSourceMenu)
-    inactiveBarHint = Label(floatingEditor, "Enable this bar to edit its opacity, position and layout.", 14, 92, 408)
+    inactiveBarHint = Label(floatingEditor, "Turn this bar on in Shared bar settings to edit its layout.", 14, 92, 408)
     floatingControls = CreateFrame("Frame", nil, floatingEditor)
     floatingControls:SetPoint("TOPLEFT", floatingEditor, "TOPLEFT", 0, -floatingControlsY)
     floatingControls:SetPoint("BOTTOMRIGHT", floatingEditor, "BOTTOMRIGHT")
@@ -2138,7 +2292,10 @@ end
 
 local function RefreshCombatGrid()
     if not floatingControls:IsShown() then
-        pages.combat.height = floatingEditorOffset + 122
+        local section = layoutEditor.sections[editedBar]
+        local height = layoutEditor.showTimers and layoutEditor.timerHeight
+            or (section.frame:IsShown() and 65 + section.height or 122)
+        pages.combat.height = floatingEditorOffset + height
         return
     end
     local profile = FloatingSettings()
@@ -2252,7 +2409,8 @@ local function Build()
     title:SetScript("OnDragStop", StopPanelDrag)
     panel:HookScript("OnHide", function()
         StopPanelDrag()
-        Dock.Bars:SetEditingRole(nil)
+        Options.SetLayoutPreview(nil)
+        Dock.TimerVisibility:SetSelectedPreview(nil)
     end)
     Label(title, "ForeverDock Options", 14, 11, 300, "GameFontNormal")
     Button(panel, "Close", windowWidth - 74, 9, 60, function() Options:Close() end)
@@ -2316,13 +2474,15 @@ local function Build()
     pages.chat.height = BuildChatPage(pages.chat.body, groups)
     pages.tracker.height = BuildTrackerPage(pages.tracker.body, groups)
     pages.objective.height = BuildObjectivePage(pages.objective.frame)
-    pages.timers.height = BuildTimerVisibilityPage(pages.timers.frame)
     BuildCombatGridPage()
     BuildOpacityEditor()
     panel:RegisterEvent("PLAYER_REGEN_ENABLED")
     panel:RegisterEvent("PLAYER_REGEN_DISABLED")
     panel:SetScript("OnEvent", function(self, event)
-        if event == "PLAYER_REGEN_DISABLED" then Dock.Bars:SetEditingRole(nil) end
+        if event == "PLAYER_REGEN_DISABLED" then
+            Options.SetLayoutPreview(nil)
+            Dock.TimerVisibility:SetSelectedPreview(nil)
+        end
         if self:IsShown() and (activePage == "combat" or activePage == "quick" or activePage == "center" or activePage == "objective" or activePage == "tracker" or activePage == "companions") then Options:Refresh(settings) end
     end)
     SetPage("quick")
@@ -2351,6 +2511,20 @@ function Options:RefreshTheme()
     end
 end
 
+function layoutEditor.CanPreview(role)
+    if Dock.Bars:GetCombatContainer(role) then return true end
+    for _, entry in ipairs(Dock.SituationalFrames.Entries) do
+        if entry.role == role and settings[entry.key] == true then return true end
+    end
+    local timers = Dock.TimerVisibility
+    local follow = role == "offense" and "enemy" or "friendly"
+    for _, display in ipairs(timers.displays) do
+        local key = display.key
+        if timers:Get(key) == follow and timers:HasLayout(key) then return true end
+    end
+    return false
+end
+
 local function RefreshFloatingPage()
     local enabled = settings.offenseBarEnabled or settings.healingBarEnabled
     local switching = enabled and settings.floatingDisplay == "targets"
@@ -2359,11 +2533,12 @@ local function RefreshFloatingPage()
     end
     local editingActive = Dock.Layout.RoleEnabled(settings, editedBar)
     local hintY = switching and 224 or (enabled and 134 or 104)
-    local offset = hintY + 47
+    local setupY = hintY + 47
+    local offset = setupY + 65
     if offset ~= floatingEditorOffset then
-        floatingEditor:ClearAllPoints()
-        floatingEditor:SetPoint("TOPLEFT", pages.combat.frame, "TOPLEFT", 0, -offset)
-        floatingEditor:SetPoint("BOTTOMRIGHT", pages.combat.frame, "BOTTOMRIGHT")
+        layoutEditor.setup:ClearAllPoints()
+        layoutEditor.setup:SetPoint("TOPLEFT", pages.combat.frame, "TOPLEFT", 0, -setupY)
+        layoutEditor.setup:SetPoint("BOTTOMRIGHT", pages.combat.frame, "BOTTOMRIGHT")
         floatingEditorOffset = offset
     end
     for role, toggle in pairs(enableBars) do
@@ -2383,30 +2558,49 @@ local function RefreshFloatingPage()
     visibilityHint:SetPoint("TOPLEFT", pages.combat.frame, "TOPLEFT", 14, -hintY)
     local hint
     if not enabled then
-        hint = "Both bars are off. Their layouts and assignments are saved."
+        hint = "Both action bars are off. You can still set up unit frames and timers."
     elseif switching then
         if settings.offenseBarEnabled and settings.healingBarEnabled and settings.floatingCombat.offense and settings.floatingCombat.healing then
-            hint = "Targets take priority. With no match, keep the last bar shown this fight (Offensive first)."
+            hint = "A matching target takes priority. Otherwise, keep the last bar shown this fight, starting with Offensive."
         else
-            hint = "Targets take priority. With no match, only a bar enabled for combat can appear during a fight."
+            hint = "A matching target takes priority. Otherwise, the combat switches above decide which bar can appear."
         end
     elseif settings.floatingDisplay == "always" then
-        hint = "Enabled bars stay visible. Use Edit on screen to position each bar separately."
+        hint = "Enabled action bars are always shown."
     elseif settings.floatingDisplay == "rules" then
         hint = "This single bar follows its opacity rules. Set an opacity to 0% to hide it."
     else
-        hint = "Always show keeps the selected bar visible, including in the WoW Edit Mode preview."
+        hint = "Only the chosen action bar is always shown."
     end
     visibilityHint:SetText(hint)
-    local editing = Dock.Bars:GetEditingRole()
-    combatGrid.editToggle:SetText(editing and "Finish editing" or "Edit on screen")
-    combatGrid.editToggle:SetEnabled(editingActive and Dock.Bars:GetCombatContainer(editedBar) ~= nil and Dock:CanEditFloatingOpacity())
-    floatingControls:SetShown(editingActive)
-    inactiveBarHint:SetShown(not editingActive)
+    local editing = Options.layoutPreview
+    floatingEditor.title:SetText(floatingNames[editedBar] .. " layout")
+    local hasPreview = editing or layoutEditor.CanPreview(editedBar)
+    combatGrid.editToggle:SetText(editing and "End preview" or (hasPreview and "Preview layout" or "Nothing to preview"))
+    combatGrid.editToggle:SetEnabled(not not hasPreview and Dock:CanEditFloatingOpacity())
+    layoutEditor.dragWhole:SetShown(editing ~= nil)
+    local barView = layoutEditor.view == "bar"
+    local showTimers = layoutEditor.showTimers == true
+    floatingEditor:SetShown(not showTimers)
+    layoutEditor.timers:SetShown(showTimers)
+    for role, tab in pairs(layoutEditor.tabs) do
+        tab.indicator:SetShown(role == (showTimers and "timers" or editedBar))
+    end
+    for view, tab in pairs(layoutEditor.detailTabs) do tab.indicator:SetShown(view == layoutEditor.view) end
+    floatingEditor.sourceLabel:SetShown(barView)
+    sourceDropdown:SetShown(barView)
+    floatingControls:SetShown(not showTimers and editingActive and barView)
+    inactiveBarHint:SetShown(barView and not editingActive)
+    for role, section in pairs(layoutEditor.sections) do
+        section.frame:SetShown(role == editedBar and not barView)
+        if role == editedBar then section.refresh() end
+    end
+    local factor = Dock.Layout.SituationalTransform(settings, editedBar)
+    local size, editable = math.floor(factor * 100 + 0.5), Dock:CanEditFloatingOpacity()
+    SetCounter(layoutEditor.scale, size .. "%", editable and size > 50, editable and size < 150)
     appearanceRows.combat.label:SetText("Opacity when shown")
-    floatingOpacityHint:SetText(editing and "Editing shows this bar at full opacity until you leave this page." or FloatingPreview() and "Always show bypasses opacity rules."
+    floatingOpacityHint:SetText(editing and "The preview shows this bar at full opacity." or FloatingPreview() and "Always show bypasses opacity rules."
         or "An opacity of 0% hides the bar and releases its keybindings.")
-    editedBarDropdown:Update()
     floatingDisplayDropdown:Update()
     if switching then
         for _, dropdown in pairs(targetDropdowns) do
@@ -2567,6 +2761,7 @@ function Options:Refresh(currentSettings, rect, layout)
     refreshDockedSection()
     for _, update in pairs(questControls) do update() end
     for _, dropdown in ipairs(timerDropdowns) do dropdown:Update() end
+    if Options.RefreshTimerControls then Options.RefreshTimerControls() end
     for key, row in pairs(appearanceRows) do
         local scope = ResolveAppearanceKey(key)
         local appearance = settings.appearance[scope]

@@ -359,7 +359,7 @@ local function Restore()
     applied, currentLayout = false, nil
     Dock.Options:Close()
     local issues = {}
-    for _, name in ipairs({ "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "Bars", "CombatRows" }) do
+    for _, name in ipairs({ "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "SituationalFrames", "Bars", "CombatRows" }) do
         local module = Dock[name]
         if module then
             local ok, restored, reason = pcall(module.Relinquish, module)
@@ -411,6 +411,7 @@ local function Apply(requireCompleteLayout)
         Dock.CombatRows:Prepare(layout, settings)
         local moved, moveError = Dock.Bars:Apply(layout, profile)
         if not moved then error(moveError or "The native bars could not be positioned.", 0) end
+        Dock.SituationalFrames:Apply(settings)
         local controlsPlaced, controlsError = Dock.ClassControls:Apply(layout, settings.classControlsMode)
         if not controlsPlaced then error(controlsError or "The class controls could not be placed.", 0) end
         Dock.PartyCompass:Apply(layout, settings)
@@ -498,9 +499,10 @@ end
 
 function Dock:OnCombatBarVisibilityChanged(visible, kind)
     if active and applied then
+        Dock.SituationalFrames:Refresh()
         local profile = FloatingProfile(kind)
         Dock.Panels:ShowCombatBackdrop(visible and profile and profile.combatBackground, kind)
-        Dock.TimerVisibility:Refresh()
+        Dock.TimerVisibility.QueueRefresh()
     end
 end
 
@@ -748,6 +750,54 @@ end
 function Dock:SetHideMacroNames(hidden)
     if type(hidden) ~= "boolean" or not CanAdjust() then return false end
     return ApplySettings(settings, { hideMacroNames = hidden })
+end
+
+function Dock:SetSituationalGroup(role, field, value, vertical)
+    if not CanAdjust() or (role ~= "offense" and role ~= "healing") then return false end
+    local factor, x, y = Dock.Layout.SituationalTransform(settings, role)
+    if field == "scale" then factor = BoundedInteger(value, factor * 100, 50, 150) / 100
+    elseif field == "position" then
+        x, y = BoundedInteger(value, x, -2000, 2000), BoundedInteger(vertical, y, -2000, 2000)
+    else return false end
+    local groups = Dock.CopyPreferences(settings.situationalGroups or {})
+    groups[role] = { scale = factor * 100, x = x, y = y }
+    return ApplySettings(settings, { situationalGroups = groups })
+end
+
+function Dock:MoveSituationalBar(role, dx, dy)
+    if not CanAdjust() then return false end
+    local profile = FloatingProfile(role)
+    local offsets = currentLayout and (role == "healing" and currentLayout.healingOffsets or currentLayout.combatOffsets)
+    if not profile or not offsets then return false end
+    local factor = Dock.Layout.SituationalTransform(settings, role)
+    return ApplySettings(profile, {
+        combatXOffset = BoundedInteger(offsets.x.current + dx / factor, 0, offsets.x.minimum, offsets.x.maximum),
+        combatOffset = BoundedInteger(offsets.y.current + dy / factor, 0, offsets.y.minimum, offsets.y.maximum),
+    })
+end
+
+function Dock:SetSituationalFrame(key, field, value, vertical)
+    if not CanAdjust() then return false end
+    for _, entry in ipairs(Dock.SituationalFrames.Entries) do
+        if entry.key == key then
+            if field == "Position" and type(value) == "number" and type(vertical) == "number" then
+                return ApplySettings(settings, {
+                    [key .. "X"] = BoundedInteger(value, 0, -2000, 2000),
+                    [key .. "Y"] = BoundedInteger(vertical, 0, -2000, 2000),
+                })
+            end
+            if (field == "" or field == "ShowAuras" or (field == "KeepNative" and entry.unit == "target"))
+                and type(value) == "boolean" then
+                return ApplySettings(settings, { [key .. field] = value })
+            end
+            if type(value) ~= "number" then return false end
+            if field == "Scale" or field == "AuraScale" then value = BoundedInteger(value, 100, 50, 200)
+            elseif field == "X" or field == "Y" then value = BoundedInteger(value, 0, -2000, 2000)
+            else return false end
+            return ApplySettings(settings, { [key .. field] = value })
+        end
+    end
+    return false
 end
 
 function Dock:IsImmersiveMode()
@@ -1074,6 +1124,13 @@ function Dock:ToggleCombatBackground(kind)
 end
 
 local events = CreateFrame("Frame")
+local function FinishEditMode()
+    events:SetScript("OnUpdate", nil)
+    editMode = false
+    Dock.EditModePreview:Hide()
+    QueueApply()
+end
+
 for _, event in ipairs({
     "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT",
     "UI_SCALE_CHANGED", "DISPLAY_SIZE_CHANGED", "PLAYER_REGEN_ENABLED",
@@ -1085,8 +1142,17 @@ events:SetScript("OnEvent", function(self, event)
         InitSettings()
         if EventRegistry and EventRegistry.RegisterCallback then
             EventRegistry:RegisterCallback("EditMode.Enter", function()
-                Dock.Bars:SetEditingRole(nil)
                 editMode = true
+                -- A native reset error can abort before Blizzard sends EditMode.Exit.
+                if EditModeManagerFrame then
+                    self:SetScript("OnUpdate", function()
+                        local manager = EditModeManagerFrame
+                        if not manager:IsShown() and not manager.editModeActive
+                            and not (manager.IsEditModeLocked and manager:IsEditModeLocked()) then
+                            FinishEditMode()
+                        end
+                    end)
+                end
                 if active and applied then
                     if not InCombatLockdown() then
                         local shown, issue = pcall(Dock.EditModePreview.Show, Dock.EditModePreview, currentLayout, settings)
@@ -1099,11 +1165,7 @@ events:SetScript("OnEvent", function(self, event)
                     pending = true
                 end
             end, Dock)
-            EventRegistry:RegisterCallback("EditMode.Exit", function()
-                editMode = false
-                Dock.EditModePreview:Hide()
-                QueueApply()
-            end, Dock)
+            EventRegistry:RegisterCallback("EditMode.Exit", FinishEditMode, Dock)
         end
     elseif event == "PLAYER_ENTERING_WORLD" then
         if not enteredWorld then
