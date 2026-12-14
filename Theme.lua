@@ -135,7 +135,6 @@ local deck = media .. "Deck.tga"
 local tracker = media .. "Tracker.tga"
 local buttonHighlight = { 0.88, 0.67, 0.38 }
 local buttonHoverAlpha = 0.14
-local actionTrims = setmetatable({}, { __mode = "k" })
 
 local panels = {
     side = { 10, 1.00, 1.00, 1.00, 0.98 },
@@ -277,6 +276,26 @@ local function PaintMeter(frame, texture, cap)
     end
 end
 
+-- Keep the value range inside the two-unit lip of the 256 x 16 meter.
+local function FitResourceMeter(shell, width, height)
+    local meter = shell.resourceMeter
+    local x, y = width / 128, height / 8
+    meter:ClearAllPoints()
+    meter:SetPoint("TOPLEFT", x, -y)
+    meter:SetPoint("BOTTOMRIGHT", -x, y)
+end
+
+function Theme.ResourceMeter(shell)
+    local mask = Theme.Backdrop(shell, "meter")
+    local meter = CreateFrame("StatusBar", nil, shell)
+    meter:SetStatusBarTexture(Theme.ResourceFill)
+    meter:GetStatusBarTexture():AddMaskTexture(mask)
+    shell.resourceMeter = meter
+    shell:SetScript("OnSizeChanged", FitResourceMeter)
+    FitResourceMeter(shell, shell:GetWidth(), shell:GetHeight())
+    return meter
+end
+
 function Theme.Backdrop(frame, style)
     if style == "meter" then
         local channel = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
@@ -291,6 +310,7 @@ function Theme.Backdrop(frame, style)
         mask:SetTexture(Theme.MeterMask, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
         mask:SetAllPoints(channel)
         well:AddMaskTexture(mask)
+        return mask
     elseif style == "experience" then
         PaintMeter(frame, experienceChannel, 11)
     else
@@ -377,18 +397,6 @@ function Theme.SkinActionButton(button, swipeAlpha)
     return trim
 end
 
-function Theme.TrimBar(bar, visible)
-    for _, button in ipairs(bar.actionButtons) do
-        local trim = actionTrims[button]
-        if visible and not trim then
-            trim = Theme.ButtonTrim(button)
-            trim:SetAlpha(0.82)
-            actionTrims[button] = trim
-        end
-        if trim then trim:SetShown(visible) end
-    end
-end
-
 local function BuildButton(parent, secureTemplate, name)
     local button = CreateFrame("Button", name, parent, secureTemplate)
     button:EnableMouse(true)
@@ -406,15 +414,112 @@ local function BuildButton(parent, secureTemplate, name)
     return button
 end
 
-function Theme.Button(parent)
-    local button = BuildButton(parent)
-    PaintPanel(button, { 6, 0.88, 0.85, 0.79, 1 }, controlPlate, 0.125, 0.25)
+local function MenuFill(button, role, alpha, inset, layer)
+    local function Tint()
+        local fill = button:CreateTexture(nil, layer or "ARTWORK")
+        if role == "danger" then
+            fill:SetColorTexture(0.78, 0.12, 0.10, alpha)
+        else
+            Theme.Color(fill, "SetColorTexture", role, 0.94, 0.76, 0.53, alpha)
+        end
+        return fill
+    end
+    local middle = Tint()
+    if not inset then
+        middle:SetAllPoints(button)
+        return middle
+    end
+    -- Anchor each end to the middle so fractional UI scales cannot open seams.
+    middle:SetPoint("TOPLEFT", button, "TOPLEFT", 2.625, -4)
+    middle:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -2.625, 4)
+    local edges = { middle }
+    for _, side in ipairs({ "TOP", "BOTTOM" }) do
+        local edge = Tint()
+        local opposite = side == "TOP" and "BOTTOM" or "TOP"
+        edge:SetPoint(side .. "LEFT", button, side .. "LEFT", 3.75, side == "TOP" and -2.625 or 2.625)
+        edge:SetPoint(opposite .. "RIGHT", middle, side .. "RIGHT", -1.125, 0)
+        edges[#edges + 1] = edge
+    end
+    function edges:SetShown(shown)
+        for _, region in ipairs(self) do region:SetShown(shown) end
+    end
+    return edges
+end
+
+local function Highlight(button, plate)
+    if plate then
+        MenuFill(button, "highlight", 0.11, true, "HIGHLIGHT")
+        return button
+    end
     button:SetHighlightTexture("Interface\\Buttons\\WHITE8X8", "ADD")
     local highlight = button:GetHighlightTexture()
     highlight:ClearAllPoints()
     highlight:SetPoint("TOPLEFT", 4, -4)
     highlight:SetPoint("BOTTOMRIGHT", -4, 4)
     Theme.Color(highlight, "SetVertexColor", "highlight", 0.90, 0.75, 0.52, 0.10)
+    return button
+end
+
+function Theme.Button(parent)
+    local button = BuildButton(parent)
+    PaintPanel(button, { 6, 0.88, 0.85, 0.79, 1 }, controlPlate, 0.125, 0.25)
+    return Highlight(button, true)
+end
+
+local function SetExpanded(button, expanded)
+    if button.expanded == expanded then return end
+    button.expanded = expanded
+    local angle = expanded and -math.pi / 2 or 0
+    for i, stroke in ipairs(button.chevron) do
+        local sign = i == 1 and 1 or -1
+        stroke:ClearAllPoints()
+        stroke:SetPoint("CENTER", button, "RIGHT", -9 + (expanded and sign * 2 or 0), expanded and 0 or sign * 2)
+        stroke:SetRotation(angle - sign * math.pi / 4)
+    end
+    button.selection:SetShown(expanded)
+end
+
+function Theme.MenuButton(parent, style)
+    if not style then return Theme.Button(parent) end
+    local raised = style == "primary" or style == "danger"
+    local button = raised and Theme.Button(parent) or Highlight(BuildButton(parent), style == "link" or style == "quiet")
+    local label = button:GetFontString()
+    if style == "navigation" or style == "disclosure" or style == "tab" or style == "primary" then
+        button.selection = MenuFill(button, "highlight", style == "tab" and 0.30 or 0.17, raised)
+        button.selection:SetShown(false)
+    end
+    if style == "primary" or style == "tab" or style == "step" or style == "grip" then
+        MenuFill(button, "accent", style == "primary" and 0.28 or 0.13, raised)
+    elseif style == "link" or style == "quiet" then
+        local quiet = style == "quiet"
+        PaintPanel(button, { 6, 0.91, 0.87, 0.81, quiet and 0.22 or 0.34 }, controlPlate, 0.125, 0.25)
+        MenuFill(button, "highlight", quiet and 0.08 or 0.13, true)
+        if quiet then label:SetAlpha(0.82) end
+    elseif style == "danger" then
+        MenuFill(button, "danger", 0.24, true)
+    end
+    if style == "navigation" or style == "disclosure" then
+        label:ClearAllPoints()
+        label:SetPoint("LEFT", style == "navigation" and 11 or 4, 0)
+        label:SetPoint("RIGHT", style == "navigation" and -2 or -16, 0)
+        label:SetJustifyH("LEFT")
+    end
+    if style == "disclosure" then
+        button.chevron, button.SetExpanded = {}, SetExpanded
+        for i = 1, 2 do
+            local stroke = button:CreateTexture(nil, "OVERLAY")
+            stroke:SetSize(7, 2)
+            Theme.Color(stroke, "SetColorTexture", "highlight", 1, 0.85, 0.6)
+            button.chevron[i] = stroke
+        end
+        button:SetExpanded(false)
+    elseif style == "grip" then
+        local grip = button:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        Theme.Color(grip, "SetTextColor", "highlight", 1, 0.85, 0.6)
+        grip:SetPoint("LEFT", 3, 0)
+        grip:SetText("::")
+        label:SetPoint("LEFT", 12, 0)
+    end
     return button
 end
 

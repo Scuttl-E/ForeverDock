@@ -1,3 +1,18 @@
+## 0.5.0 Beta 14
+
+- **Edit layout** hides the options window while you work. Click a unit frame, action bar, timer or loot roll to open its settings alongside the layout. Drag individual items or move and scale the whole group.
+- **Swing timers** now use ForeverDock styling by default when positioned by the addon. Choose WoW styling per timer, adjust width and height independently of overall scale, and preview either style. WoW still handles timing.
+- Adjust opacity separately for cooldowns, tracked buffs and swing timers. ForeverDock swing bars keep your chosen opacity and use red text for out-of-range targets. They can fall back to WoW styling and retry after a temporary restriction.
+- **Unit frames** can follow a situational layout or appear independently. Keep WoW's player and target frames alongside them, or hide them. Choose a preset, copy a frame's appearance, mirror the portrait, adjust opacity, or simplify the frame to a health bar.
+- Customise names, health and resource text. Place buffs and debuffs above or below each frame. Fixed a sizing issue that could leave live aura icons invisible.
+- **Situational bars** can follow the centre dock's enemy activation setting or use their own. Separate controls explain what appears for friendly targets and during combat without a matching target.
+- **Loot rolls** default to stacking above the tooltip area when situational bars are enabled. Choose another anchor or drag the sample stack to a custom position. Share placement or set it separately for Offensive and Support. Open rolls stay put when you switch targets.
+- **Party tracker** can show your five-person subgroup in raids and battlegrounds, with optional dead and offline indicators. The Honour bar moves above the tracker. Distances and arrows depend on the data WoW provides.
+- **Chat** now has optional short labels in Full Chat, off by default. Restricted messages keep their original formatting. Chat settings expand independently, with Chat mode open initially.
+- Reorganised the options menu, made buttons and switches easier to distinguish, and added direct number entry and finer adjustment steps. You can now rename saved profiles.
+- Immersive Mode fades panels in and out. Refined button outlines, hover effects and bar fills.
+- Fixed a repeated Lua error when replying to whispers. Added safeguards for restricted chat, tooltip, pet, summon and timer data. Added `/fd partycheck` and `/fd auracheck` to help diagnose tracker and enemy aura issues.
+
 ## 0.5.0 Beta 13
 
 - **Situational layouts** puts shared visibility settings above the Offensive, Support and Timers tabs. Preview each layout together, drag individual pieces or move the whole layout, and resize it as a group.

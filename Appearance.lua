@@ -300,7 +300,9 @@ local function SetAuraGroup(key, frame)
 end
 
 local function IncludeAuraBounds(bounds, frame, canvasScale)
-    if not (frame and frame.GetRect and frame:IsVisible()) then return end
+    if isSecret(frame) or not frame or not frame.GetRect or (frame.IsForbidden and frame:IsForbidden()) then return end
+    local visible = frame:IsVisible()
+    if isSecret(visible) or not visible then return end
     local left, bottom, width, height = frame:GetRect()
     if isSecret(left) or isSecret(bottom) or isSecret(width) or isSecret(height)
         or not left or not bottom or not width or not height or width <= 0 or height <= 0 then return end
@@ -314,12 +316,19 @@ local function IncludeAuraBounds(bounds, frame, canvasScale)
 end
 
 local function IsAuraHovered(frame, x, y, canvasScale)
-    if not frame:IsVisible() or isSecret(canvasScale) or not canvasScale or canvasScale <= 0 then return false end
+    if frame.IsForbidden and frame:IsForbidden() then return false end
+    local visible = frame:IsVisible()
+    if isSecret(visible) or not visible or isSecret(canvasScale) or not canvasScale or canvasScale <= 0 then return false end
     -- Aura buttons can extend outside the invisible container's own hit area.
     -- Take their live bounds so the gaps between icons also reveal the row.
     local container = frame.AuraContainer or frame
     local bounds = { left = math.huge, right = -math.huge, bottom = math.huge, top = -math.huge }
-    for _, icon in ipairs(frame.auraFrames or { container:GetChildren() }) do
+    local icons = frame.auraFrames
+    if not Dock.IsReadableTable(icons) then
+        if container.IsForbidden and container:IsForbidden() then return false end
+        icons = { container:GetChildren() }
+    end
+    for _, icon in ipairs(icons) do
         IncludeAuraBounds(bounds, icon, canvasScale)
     end
     IncludeAuraBounds(bounds, frame.ConsolidatedBuffs, canvasScale)
@@ -343,14 +352,16 @@ local function Paint(frame, state, factor, absolute)
     if math.abs(alpha - target) >= 0.001 then
         frame:SetAlpha(target)
         -- WoW stores alpha in 1/255 steps. Remember the value it actually applied.
-        state.applied, state.requested = frame:GetAlpha(), target
+        local applied = frame:GetAlpha()
+        if not isSecret(applied) then state.applied, state.requested = applied, target end
     end
 end
 
 local function IsHovered(areas, x, y, layoutState)
     for _, rect in ipairs(areas) do
         if rect.IsMouseOver then
-            if rect:IsVisible() then
+            local visible = rect:IsVisible()
+            if not isSecret(visible) and visible then
                 local hovered = rect:IsMouseOver()
                 if not isSecret(hovered) and hovered then return true end
             end
@@ -437,6 +448,17 @@ local function ResolveFactor(key, group, elapsed, x, y, inCombat, targetState, h
     return group.factor
 end
 
+-- Fade the visual panels only. Secure row visibility and keybindings stay immediate.
+local transition
+function Appearance:BeginImmersiveFade()
+    transition = { elapsed = 0, from = {} }
+    for _, key in ipairs({ "meter", "right", "minimap", "chat", "chatControls",
+        "objectiveImmersive", "immersiveHideBuffs", "immersiveHideDebuffs" }) do
+        local group = groups[key]
+        transition.from[key] = group and (group.displayFactor or group.factor) or 1
+    end
+end
+
 local targetState = {}
 local function Update(elapsed)
     local x, y = GetCursorPosition()
@@ -465,6 +487,16 @@ local function Update(elapsed)
     local centerFactor
     if currentSettings.centerVisibilityMode == "unified" then
         centerFactor = ResolveFactor("center", centerGroup, elapsed, x, y, inCombat, targetState)
+    end
+    local progress
+    if transition then
+        transition.elapsed = transition.elapsed + (elapsed or 0)
+        local t = transition.elapsed / 0.20
+        if inCombat or t >= 1 then
+            transition = nil
+        else
+            progress = t * t * (3 - 2 * t)
+        end
     end
     local hideMinimap = false
     for key, group in pairs(groups) do
@@ -514,8 +546,15 @@ local function Update(elapsed)
                 group.factor = visible and (group.factor > 0 and group.factor or 1) or 0
             end
         end
-        if absolute and compactChat then Dock.CompactChatView:SetOpacity(group.factor) end
-        local factor = compactHidden and 0 or group.factor * (chatGroup and fullChatFade or 1)
+        local display = group.factor
+        local from = transition and transition.from[key]
+        if from then
+            display = from + (display - from) * progress
+            if key == "minimap" and display > 0 then hideMinimap = false end
+        end
+        group.displayFactor = display
+        if absolute and compactChat then Dock.CompactChatView:SetOpacity(display) end
+        local factor = compactHidden and 0 or display * (chatGroup and fullChatFade or 1)
         local hiddenHolder = not tuckFloating and IsFloatingBar(key) and group.factor == 0 and Dock.Bars:GetCombatContainer(key)
         for frame, state in pairs(group.frames) do
             if frame == hiddenHolder then
@@ -534,7 +573,26 @@ end
 function Appearance:Apply()
     if not watcher then
         watcher = CreateFrame("Frame")
-        watcher:SetScript("OnUpdate", function(_, elapsed) Update(elapsed) end)
+        -- Report the first failure immediately. Retry a failing update once per
+        -- second and report distinct errors without flooding the Lua dialog.
+        local delay, lastError = 0, nil
+        watcher:SetScript("OnUpdate", function(_, elapsed)
+            if delay > 0 then
+                delay = delay - elapsed
+                if delay > 0 then return end
+            end
+            local ok, detail = pcall(Update, elapsed)
+            if ok then
+                lastError = nil
+                return
+            end
+            delay = 1
+            if isSecret(detail) then detail = "restricted error detail" end
+            if lastError ~= detail then
+                lastError = detail
+                error("ForeverDock / appearance update: " .. tostring(detail), 0)
+            end
+        end)
     end
     if currentSettings then
         SetAuraGroup("immersiveHideBuffs", BuffFrame)
@@ -545,6 +603,7 @@ function Appearance:Apply()
 end
 
 function Appearance:Relinquish()
+    transition = nil
     if watcher then watcher:Hide() end
     if Dock.Minimap then Dock.Minimap:SetImmersiveHidden(false) end
     for _, group in pairs(groups) do

@@ -23,7 +23,7 @@ local function CreateHolders(menu)
     SecureUnitButton_OnLoad(button, "player", menu)
 end
 
-function Portrait:Apply(rect, layout)
+function Portrait:Apply(rect, layout, keepPlayer)
     if InCombatLockdown() then return end
     local frame = PlayerFrame
     if not (rect and frame and frame.GetAttribute and frame.SetParent and SecureUnitButton_OnLoad) then return end
@@ -41,9 +41,10 @@ function Portrait:Apply(rect, layout)
         -- Keep the original frame and its events available for vehicle and pet battle UI.
         RegisterStateDriver(stockHolder, "visibility", "[vehicleui][petbattle] show; hide")
         RegisterStateDriver(hudHolder, "visibility", "[vehicleui][petbattle] hide; show")
-        frame:SetParent(stockHolder)
         for _, name in ipairs(hudFrames) do Dock.Player[name]:SetParent(hudHolder) end
     end
+    local desired = keepPlayer and stockParent or stockHolder
+    if parent ~= desired then frame:SetParent(desired) end
     local player = Dock.Player
     player.portrait:SetFrameLevel(math.max(player.health:GetFrameLevel(), player.mana:GetFrameLevel()) + 4)
     player.portrait.namePlate:SetFrameLevel(player.portrait:GetFrameLevel() + 1)

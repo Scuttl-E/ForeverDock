@@ -4,7 +4,6 @@ Dock.ChatFormat = ChatFormat
 
 local windows = {}
 local isSecret = issecretvalue or function() return false end
-local isSecretTable = issecrettable or function() return false end
 local sourcesByID, combatLogWatchStarted
 local senderFilterRegistered
 local playerMessages = {
@@ -164,7 +163,7 @@ end
 local function NotifyDelivery(frame, message, source, unread, wake, event, eventArgs, r, g, b, ...)
     if unread then Dock.Chat:MarkNativeUnread(frame) end
     if unread or wake then
-        local lineID = not isSecret(eventArgs) and type(eventArgs) == "table" and not isSecretTable(eventArgs)
+        local lineID = Dock.IsReadableTable(eventArgs)
             and eventArgs[11]
         if isSecret(lineID) or type(lineID) ~= "number" or lineID <= 0 then lineID = nil end
         local whisper = not isSecret(event) and (event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER")
@@ -211,11 +210,12 @@ local function TimestampLength(message)
     return 0
 end
 
-local function CompactMessage(message, event, eventArgs)
+local function CompactMessage(message, event, eventArgs, fullChat)
     if isSecret(message) or isSecret(event) or isSecret(eventArgs) or type(message) ~= "string" then return message end
     local symbol = compactChannels[event]
     if symbol == nil and event ~= "CHAT_MSG_CHANNEL" then return message end
     if type(eventArgs) == "table" then
+        if not Dock.IsReadableTable(eventArgs) then return message end
         -- Censored lines can be handed to AddMessage before formatting.
         local body = eventArgs[1]
         if isSecret(body) or body == message then return message end
@@ -235,8 +235,61 @@ local function CompactMessage(message, event, eventArgs)
     if not senderStart or senderStart == 1 then return message end
     local prefix = template:sub(1, senderStart - 1)
     if text:sub(1, #prefix) ~= prefix then return message end
+    if fullChat and symbol == "" then symbol = "G" end
     local shortPrefix = symbol == "" and "" or prefix:gsub("%[[^%]]+%]", "[" .. symbol .. "]", 1)
     return message:sub(1, timestampLength) .. shortPrefix .. text:sub(#prefix + 1)
+end
+
+local function HasSecretFields(args)
+    for _, value in pairs(args) do
+        if isSecret(value) then return true end
+    end
+    return false
+end
+
+local function QueueFullLabel(frame, state, message, event, args)
+    if not Dock.Chat:FullChatShortLabelsEnabled() or not frame.TransformMessages
+        or ChatFormat:IsCombatWindow(frame) or isSecret(message) or isSecret(event)
+        or type(message) ~= "string" or type(event) ~= "string"
+        or (not compactChannels[event] and event ~= "CHAT_MSG_CHANNEL") then return end
+    if not Dock.IsReadableTable(args) then return end
+    local id = args[11]
+    if isSecret(id) or type(id) ~= "number" or id <= 0 or HasSecretFields(args) then return end
+    local short = CompactMessage(message, event, args, true)
+    if short == message then return end
+    local pending = state.fullLabels
+    if pending then
+        pending[id] = { message = message, event = event, short = short }
+        return
+    end
+
+    pending = { [id] = { message = message, event = event, short = short } }
+    state.fullLabels = pending
+    -- Run after native delivery and batch changes to the chat buffer.
+    C_Timer.After(0, function()
+        state.fullLabels = nil
+        if windows[frame] ~= state or not Dock.Chat:FullChatShortLabelsEnabled() then return end
+        local replacement
+        local function Matches(text, r, g, b, typeID, accessID, historyTypeID, sourceEvent, eventArgs, ...)
+            if isSecret(text) or isSecret(sourceEvent) or sourceEvent == nil or isSecret(r) or isSecret(g) or isSecret(b)
+                or isSecret(typeID) or isSecret(accessID) or isSecret(historyTypeID) then return false end
+            -- TransformMessages visits history too. Only inspect fields of candidate lines.
+            if not Dock.IsReadableTable(eventArgs) then return false end
+            local id = eventArgs[11]
+            if isSecret(id) or type(id) ~= "number" then return false end
+            local line = pending[id]
+            if not line or line.event ~= sourceEvent or line.message ~= text
+                or HasSecretFields(eventArgs) then return false end
+            for index = 1, select("#", ...) do
+                if isSecret((select(index, ...))) then return false end
+            end
+            replacement = line.short
+            return true
+        end
+        frame:TransformMessages(Matches, function(_, ...)
+            return replacement, ...
+        end)
+    end)
 end
 
 local deliveryHooks = setmetatable({}, { __mode = "k" })
@@ -288,6 +341,7 @@ local function AddWindow(frame)
             local unread = ChatFormat:IsUnreadSource(source)
             local key = Dock.Chat:ShouldNotifyTab(self)
             local wake = key and IsIncoming(self, source, message, typeID, accessID, historyTypeID, event, eventArgs) and key
+            QueueFullLabel(self, state, message, event, eventArgs)
             if Dock.Chat:CompactChannelLabelsEnabled() then
                 message = CompactMessage(message, event, eventArgs)
             end

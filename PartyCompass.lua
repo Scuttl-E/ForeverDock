@@ -5,6 +5,7 @@ Dock.PartyCompass = Compass
 
 local tabs, members = {}, {}
 local layout, settings, events, dragging
+local orderKey = "partyCompassOrder"
 local elapsed = 0
 local minimumBadgeWidth, labelRight = 112, 4
 local ringDiameter, arrowScale = 23, 1.35
@@ -73,6 +74,13 @@ local function CancelDrag()
     end
 end
 
+local function PositionHonor(rise)
+    if not layout or not layout.honor then return end
+    local rect = layout.honor
+    rect.y = layout.upperDeck.y + layout.upperDeck.height + rise
+    if Dock.Player and Dock.Player.honor then Dock.Place(Dock.Player.honor, rect) end
+end
+
 local function PlaceTabs()
     local count = #members
     local leftCount = math.ceil(count / 2)
@@ -103,6 +111,7 @@ local function PlaceTabs()
     local height, gap = 18 * scale, 5 * scale
     local portraitGap = 8 * scale
     local y = deck.y + deck.height - 4 * scale
+    PositionHonor(count > 0 and (height - 4 * scale + 3) or 0)
     for index, tab in ipairs(tabs) do
         if index <= count then
             local onLeft = index % 2 == 1
@@ -188,9 +197,23 @@ local function PaintBadge(tab, member, suffix, travelling)
     end
 end
 
+local function MemberStatus(unit)
+    if settings.partyShowStatus == false then return end
+    if UnitIsConnected then
+        local online = UnitIsConnected(unit)
+        if not isSecret(online) and online == false then return "Offline" end
+    end
+    if UnitIsDeadOrGhost then
+        local dead = UnitIsDeadOrGhost(unit)
+        if not isSecret(dead) and dead then return "Dead" end
+    end
+end
+
 local function PaintTab(tab, member, colorArrows)
-    local distance, heading, continent = Dock.PartyBearing:Read(member.unit)
-    local suffix = continent and "" or " " .. FormatDistance(distance)
+    local status = MemberStatus(member.unit)
+    local distance, heading, continent
+    if not status then distance, heading, continent = Dock.PartyBearing:Read(member.unit) end
+    local suffix = continent and "" or " " .. (status or FormatDistance(distance))
     if tab.distanceText ~= suffix then
         PaintBadge(tab, member, suffix, continent ~= nil)
         tab.distanceText = suffix
@@ -228,7 +251,7 @@ local function DropTab(tab)
             members[from], members[index] = members[index], members[from]
             local order = {}
             for slot, member in ipairs(members) do order[slot] = member.id end
-            settings.partyCompassOrder = order
+            settings[orderKey] = order
             break
         end
     end
@@ -309,31 +332,100 @@ local function OnUpdate(_, delta)
     PaintTabs()
 end
 
+local function InstanceKind()
+    if not IsInInstance then return "none" end
+    local _, kind = IsInInstance()
+    return ReadText(kind) or "none"
+end
+
+local function GroupUnits()
+    local units, kind = {}, InstanceKind()
+    local grouped, raid = IsInGroup(), IsInRaid()
+    if isSecret(grouped) or not grouped or isSecret(raid) then return units, "no readable group" end
+    local option = kind == "pvp" and "partyShowBattlegrounds" or raid and "partyShowRaids"
+        or kind == "party" and "partyShowDungeons" or "partyShowParties"
+    if not raid then
+        for i = 1, 4 do
+            local unit = "party" .. i
+            local exists = UnitExists(unit)
+            if not isSecret(exists) and exists then units[#units + 1] = unit end
+        end
+        return units, "party", option
+    end
+    if not (GetRaidRosterInfo and UnitIsUnit and GetNumGroupMembers) then return units, "no roster API" end
+    local count = GetNumGroupMembers()
+    if isSecret(count) or type(count) ~= "number" then return units, "restricted roster" end
+    local roster, mine = {}, nil
+    for i = 1, math.min(count, 40) do
+        local unit = "raid" .. i
+        local exists = UnitExists(unit)
+        if not isSecret(exists) and exists then
+            local ok, _, _, group = pcall(GetRaidRosterInfo, i)
+            local matched, isPlayer = pcall(UnitIsUnit, unit, "player")
+            if ok and matched and not isSecret(group) and type(group) == "number"
+                and group >= 1 and group <= 8 and not isSecret(isPlayer) then
+                if isPlayer then mine = group else roster[#roster + 1] = { unit, group } end
+            end
+        end
+    end
+    if not mine then return units, "subgroup unavailable" end
+    for _, entry in ipairs(roster) do
+        if entry[2] == mine and #units < 4 then units[#units + 1] = entry[1] end
+    end
+    return units, "subgroup " .. mine, option
+end
+
+-- Explicit one-shot probe. Never print protected values, positions or names.
+local function Probe(api, unit, position)
+    if not api then return "unsupported" end
+    local ok, value, second, _, map = pcall(api, unit)
+    if not ok then return "blocked" end
+    if isSecret(value) or isSecret(second) then return "restricted" end
+    if position then
+        if isSecret(map) then return "restricted" end
+        return type(value) == "number" and type(second) == "number" and type(map) == "number"
+            and map >= 0 and "readable" or "missing"
+    end
+    if second ~= true then return "unchecked" end
+    if type(value) == "boolean" then return value and "in" or "out" end
+    return type(value) == "number" and value >= 0 and "readable" or "missing"
+end
+
+function Compass:Diagnose(report)
+    local units, group, option = GroupUnits()
+    local enabled = settings and settings.partyCompassEnabled ~= false and option and settings[option] ~= false
+    report(("%s / %s / %s / tracker %s / player position %s"):format(InstanceKind(), group,
+        InCombatLockdown() and "combat" or "peace", enabled and "on" or "off", Probe(UnitPosition, "player", true)))
+    for _, unit in ipairs(units) do
+        local distance, heading = Dock.PartyBearing:Read(unit)
+        report(("%s  position %s  distance %s  range %s  result %s"):format(unit,
+            Probe(UnitPosition, unit, true), Probe(UnitDistanceSquared, unit), Probe(UnitInRange, unit),
+            heading and "distance + arrow" or distance and "distance only" or "unavailable"))
+    end
+end
+
 local function UpdateRoster()
     CancelDrag()
     local list, byID = {}, {}
     local nameLimit = Compass:GetNameLetters()
-    local inGroup, inRaid = IsInGroup(), IsInRaid()
-    if not isSecret(inGroup) and inGroup and not isSecret(inRaid) and not inRaid then
-        for index = 1, 4 do
-            local unit = "party" .. index
-            local exists = UnitExists(unit)
-            if not isSecret(exists) and exists then
-                local name, realm = UnitName(unit)
-                name, realm = ReadText(name), ReadText(realm)
-                local fullName = name and realm and name .. "-" .. realm or name
-                local id = ReadText(UnitGUID(unit)) or fullName or unit
-                local class = ReadText(select(2, UnitClass(unit)))
-                local colour = class and ((C_ClassColor and C_ClassColor.GetClassColor and C_ClassColor.GetClassColor(class))
-                    or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]))
-                local labelName = name or "?"
-                if nameLimit > 0 then labelName = Prefix(labelName, nameLimit) end
-                local member = { unit = unit, id = id, name = fullName or "Party member",
-                    labelName = labelName, minimumName = Prefix(labelName, 3),
-                    colour = colour, colourCode = ClassColourCode(colour) }
-                byID[id] = member
-                list[#list + 1] = member
-            end
+    local units, _, option = GroupUnits()
+    orderKey = (option == "partyShowRaids" or option == "partyShowBattlegrounds") and "partySubgroupOrder" or "partyCompassOrder"
+    if option and settings[option] ~= false then
+        for _, unit in ipairs(units) do
+            local name, realm = UnitName(unit)
+            name, realm = ReadText(name), ReadText(realm)
+            local fullName = name and realm and name .. "-" .. realm or name
+            local id = ReadText(UnitGUID(unit)) or fullName or unit
+            local class = ReadText(select(2, UnitClass(unit)))
+            local colour = class and ((C_ClassColor and C_ClassColor.GetClassColor and C_ClassColor.GetClassColor(class))
+                or (RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]))
+            local labelName = name or "?"
+            if nameLimit > 0 then labelName = Prefix(labelName, nameLimit) end
+            local member = { unit = unit, id = id, name = fullName or "Party member",
+                labelName = labelName, minimumName = Prefix(labelName, 3),
+                colour = colour, colourCode = ClassColourCode(colour) }
+            byID[id] = member
+            list[#list + 1] = member
         end
     end
     local ordered = {}
@@ -346,8 +438,8 @@ local function UpdateRoster()
     end
     if #members > 0 then
         for _, member in ipairs(members) do Keep(member.id) end
-    elseif type(settings.partyCompassOrder) == "table" then
-        for _, id in ipairs(settings.partyCompassOrder) do Keep(id) end
+    elseif type(settings[orderKey]) == "table" then
+        for _, id in ipairs(settings[orderKey]) do Keep(id) end
     end
     for _, member in ipairs(list) do Keep(member.id) end
     members = ordered
@@ -390,6 +482,7 @@ function Compass:RefreshTheme()
         CancelDrag()
         for _, tab in ipairs(tabs) do tab:Hide() end
         members = {}
+        PositionHonor(0)
         if events then
             events:UnregisterAllEvents()
             events:SetScript("OnUpdate", nil)
@@ -399,12 +492,13 @@ function Compass:RefreshTheme()
     if not events then
         events = CreateFrame("Frame")
         events:SetScript("OnEvent", function(_, event, unit)
-            if event ~= "UNIT_NAME_UPDATE" or (ReadText(unit) and unit:match("^party[1-4]$")) then
+            if event ~= "UNIT_NAME_UPDATE" or (ReadText(unit) and (unit:match("^party[1-4]$") or unit:match("^raid%d+$"))) then
                 UpdateRoster()
             end
         end)
     end
     events:RegisterEvent("GROUP_ROSTER_UPDATE")
+    events:RegisterEvent("PLAYER_REGEN_ENABLED")
     events:RegisterEvent("UNIT_NAME_UPDATE")
     events:RegisterEvent("PLAYER_ENTERING_WORLD")
     UpdateRoster()

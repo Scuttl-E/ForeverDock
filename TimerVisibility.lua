@@ -21,7 +21,6 @@ local owned, previews = {}, {}
 local refreshQueued
 local running = false
 local isSecret = issecretvalue or function() return false end
-local canAccessTable = canaccesstable or function() return true end
 local iconSizes = { essential = 50, utility = 30, buffs = 40, bars = 30 }
 
 local function Number(value)
@@ -35,9 +34,13 @@ local function UpdateAlpha(frame, hidden, opacity)
     local mask = masks[frame] or { native = alpha }
     if alpha ~= mask.applied then mask.native = alpha end
     local desired = hidden and 0 or mask.native * opacity
-    mask.applied = desired
-    masks[frame] = mask
+    -- Compare with WoW's rounded readback so refreshes never compound opacity.
+    if alpha == mask.applied and desired == mask.requested then return end
     if alpha ~= desired then frame:SetAlpha(desired) end
+    local applied = frame:GetAlpha()
+    if not Number(applied) then return end
+    mask.applied, mask.requested = applied, desired
+    masks[frame] = mask
 end
 
 local function Unmask(frame, mask)
@@ -50,12 +53,20 @@ local function Unmask(frame, mask)
 end
 
 local function RestorePoint(frame, original)
+    if frame.IsForbidden and frame:IsForbidden() then return end
     local scale = frame.SetScaleBase or frame.SetScale
     local clear = frame.ClearAllPointsBase or frame.ClearAllPoints
     local place = frame.SetPointBase or frame.SetPoint
+    if original.width then frame:SetWidth(original.width) end
+    if original.height then frame:SetHeight(original.height) end
     scale(frame, original.scale)
     clear(frame)
     for _, point in ipairs(original.points) do place(frame, unpack(point, 1, 5)) end
+end
+
+local function CanvasRatio(frame)
+    local scale, canvas = frame:GetEffectiveScale(), Dock.Canvas:GetEffectiveScale()
+    if Number(scale) and Number(canvas) and scale > 0 and canvas > 0 then return scale / canvas end
 end
 
 local function Capture(frame)
@@ -63,10 +74,41 @@ local function Capture(frame)
     local scale = frame:GetScale()
     if not points or not Number(scale) or scale <= 0 then return end
     local x, y = frame:GetCenter()
-    local ratio = frame:GetEffectiveScale() / Dock.Canvas:GetEffectiveScale()
+    local ratio = CanvasRatio(frame)
+    if not ratio then return end
     local w, h = Dock.Canvas:GetSize()
     return { points = points, scale = scale, ratio = ratio, x = Number(x) and x * ratio or w / 2,
         y = Number(y) and y * ratio or h / 2 }
+end
+
+-- Stretch the bar independently of the uniform frame and layout scales.
+-- Leave untouched axes under WoW control, and remember each baseline once.
+local limits = { width = {85, 300}, height = {70, 200} }
+
+function Timers:SwingDimension(key, axis)
+    local bounds = limits[axis]
+    local value = self:HasLayout(key) and profile.timerLayouts[key][axis]
+    local percent = Number(value) and math.max(bounds[1], math.min(bounds[2], value)) or 100
+    return percent, bounds[1], bounds[2]
+end
+
+function Timers:SetSwingDimension(key, axis, value)
+    if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) or not known[key]
+        or known[key].group ~= "swings" or not limits[axis] or not Number(value) then return end
+    local bounds = limits[axis]
+    local percent = math.max(bounds[1], math.min(bounds[2], math.floor(value + 0.5)))
+    profile.timerLayouts[key][axis] = percent ~= 100 and percent or nil
+    self:RefreshLayout()
+end
+
+local function Stretch(frame, original, key, axis, current, set)
+    local percent = Timers:SwingDimension(key, axis)
+    if percent == 100 and not original[axis] then return end
+    if not Number(current) or current <= 0 then return end
+    local base = original[axis] or current
+    local target = base * percent / 100
+    if math.abs(current - target) > 0.01 then set(frame, target) end
+    original[axis] = percent ~= 100 and base or nil
 end
 
 local function Geometry(key, original)
@@ -86,20 +128,16 @@ local function Previewing(key)
         and (selectedPreview == key or (layoutPreview and followers[rules[key]] == layoutPreview))
 end
 
-local function ReadableTable(value)
-    return not isSecret(value) and type(value) == "table" and canAccessTable(value)
-end
-
 local function CooldownItems(frame)
     if not frame or not frame.GetCooldownIDs or not C_CooldownViewer or not C_Spell then return end
     if not C_CooldownViewer.GetCooldownViewerCooldownInfo or not C_Spell.GetSpellTexture then return end
     local ids = frame:GetCooldownIDs()
-    if not ReadableTable(ids) then return end
+    if not Dock.IsReadableTable(ids) then return end
     local items = {}
     for slot, id in ipairs(ids) do
         if Number(id) then
             local info = C_CooldownViewer.GetCooldownViewerCooldownInfo(id)
-            if ReadableTable(info) then
+            if Dock.IsReadableTable(info) then
                 local spell = Number(info.overrideSpellID) and info.overrideSpellID or info.spellID
                 local icon, name
                 if Number(info.equipSlot) and GetInventoryItemTexture then
@@ -124,12 +162,154 @@ local function CooldownItems(frame)
     return items, #ids
 end
 
+-- Both editor modes use inert artwork. Only Blizzard runs the swing clock.
+local swings, failed = {}, {}
+
+local function SwingView(parent, native, display)
+    local view = CreateFrame("Frame", nil, parent)
+    view:Hide()
+    view:SetAllPoints(parent)
+    local bar = CreateFrame("StatusBar", nil, view)
+    view.bar = bar
+    bar:SetMinMaxValues(0, 1)
+    local label = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local time = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    view.label, view.time = label, time
+    label:SetJustifyH("LEFT")
+    label:SetWordWrap(false)
+    if native then
+        -- Match SwingTimerFrameTemplate without registering another Edit Mode system.
+        for _, atlas in ipairs({"ui-swingtimerbar-background", "ui-swingtimerbar-frame"}) do
+            local texture = view:CreateTexture(nil, "BACKGROUND")
+            texture:SetAtlas(atlas)
+            texture:SetAllPoints(view)
+        end
+        bar:SetPoint("TOPLEFT", 5, -4)
+        bar:SetPoint("BOTTOMRIGHT", -5, 4)
+        bar:SetStatusBarTexture("ui-swingtimerbar-filling-" .. display.key:lower())
+        local pip = bar:CreateTexture(nil, "OVERLAY")
+        pip:SetAtlas("ui-swingtimerbar-pip", true)
+        pip:SetPoint("RIGHT", bar:GetStatusBarTexture(), "RIGHT")
+        local shadow = bar:CreateTexture(nil, "OVERLAY")
+        shadow:SetAtlas("ui-swingtimerbar-textshadow-left")
+        shadow:SetWidth(171)
+        shadow:SetPoint("TOPLEFT")
+        shadow:SetPoint("BOTTOMLEFT")
+        label:SetPoint("LEFT", 10, 0)
+        time:SetPoint("RIGHT", -10, 0)
+    else
+        local mask = Dock.Theme.Backdrop(view, "meter")
+        bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+        bar:GetStatusBarTexture():AddMaskTexture(mask)
+        bar:SetStatusBarColor(0.65, 0.42, 0.18, 0.9)
+        local function Fit(_, w, h)
+            bar:ClearAllPoints()
+            bar:SetPoint("TOPLEFT", view, "TOPLEFT", w / 128, -h / 8)
+            bar:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -w / 128, h / 8)
+        end
+        view:SetScript("OnSizeChanged", Fit)
+        Fit(view, parent:GetSize())
+        label:SetPoint("LEFT", 5, 0)
+        label:SetPoint("RIGHT", time, "LEFT", -4, 0)
+        time:SetPoint("RIGHT", view, "RIGHT", -6, 0)
+    end
+    label:SetText(display.label)
+    return view
+end
+
+function Timers:SwingStyle(key)
+    if not self:HasLayout(key) or profile.timerLayouts[key].nativeStyle then return "WoW" end
+    local frame = _G[known[key].frame]
+    if frame and (failed[frame] or not frame.StatusBar or not frame.StatusBar.TimeLabel) then return "fallback" end
+    return "ForeverDock"
+end
+
+function Timers:SetSwingStyle(key, native)
+    if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) or known[key].group ~= "swings" then return end
+    local frame = _G[known[key].frame]
+    if frame then failed[frame] = nil end
+    profile.timerLayouts[key].nativeStyle = native or nil
+    self:Refresh()
+end
+
+local function CopySwing(view)
+    local source = view:GetParent().StatusBar
+    -- Pass values straight to display widgets, including restricted combat values.
+    view.bar:SetValue(source:GetValue())
+    view.time:SetText(source.TimeLabel:GetText())
+    local r, g, b = source.TimeLabel:GetTextColor()
+    view.label:SetTextColor(r, g, b)
+    view.time:SetTextColor(r, g, b)
+end
+
+local function SyncSwing(view)
+    if pcall(CopySwing, view) then return true end
+    local frame = view:GetParent()
+    failed[frame] = true
+    view:Hide()
+    if masks[frame] then Unmask(frame, masks[frame]) end
+    Timers.QueueRefresh()
+end
+
+local function CreateLiveSwing(frame, display)
+    local view = SwingView(frame, false, display)
+    view:SetIgnoreParentAlpha(true)
+    view:SetScript("OnUpdate", SyncSwing)
+    return view
+end
+
+local function ShowSwing(frame, display, enabled, hidden, opacity)
+    local view = swings[frame]
+    if not enabled or Timers:SwingStyle(display.key) ~= "ForeverDock" then
+        if view then view:Hide() end
+        return false
+    end
+    if not view then
+        if InCombatLockdown() then return false end
+        local ok, result = pcall(CreateLiveSwing, frame, display)
+        if not ok then failed[frame] = true return false end
+        view = result
+        swings[frame] = view
+    end
+    if hidden then
+        view:Hide()
+        return false
+    end
+    local visible = frame:IsVisible()
+    if not isSecret(visible) and visible and not SyncSwing(view) then return false end
+    view:SetAlpha(opacity)
+    view:Show()
+    return true
+end
+
+local function PaintSwing(body, display, frame, width, height)
+    body:SetSize(width, height)
+    local native = Timers:SwingStyle(display.key) ~= "ForeverDock"
+    if body.swing then body.swing:Hide() end
+    local key = native and "wowSample" or "dockSample"
+    local view = body[key] or SwingView(body, native, display)
+    body[key], body.swing = view, view
+    view.bar:SetValue(0.62)
+    view.time:SetText("1.2")
+    local source = native and frame and frame.StatusBar
+    if source and source.TimeLabel then
+        view.label:SetText(frame.typeText or display.label)
+        local alpha = source:GetAlpha()
+        if Number(alpha) then view:SetAlpha(alpha) end
+        local r, g, b = source.TimeLabel:GetTextColor()
+        view.label:SetTextColor(r, g, b)
+        view.time:SetTextColor(r, g, b)
+    end
+    view:Show()
+end
+
 local function CreateSampleItem(parent)
     local item = CreateFrame("Frame", nil, parent)
-    Dock.Theme.Backdrop(item, "meter")
+    local mask = Dock.Theme.Backdrop(item, "meter")
     item.icon = item:CreateTexture(nil, "ARTWORK")
     item.icon:SetPoint("TOPLEFT", 2, -2)
     item.fill = item:CreateTexture(nil, "ARTWORK")
+    item.fill:AddMaskTexture(mask)
     item.fill:SetColorTexture(0.65, 0.42, 0.18, 0.9)
     item.label = item:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     item.label:SetJustifyH("LEFT")
@@ -207,14 +387,14 @@ local function PaintSample(preview, display, frame)
     local width, height, items, message, totalWidth, totalHeight
     preview.offsetX, preview.offsetY = 0, 0
     if swing then
-        width, height = 213, 20
+        width = 213 * Timers:SwingDimension(key, "width") / 100
+        height = 20 * Timers:SwingDimension(key, "height") / 100
         if frame then
             local w, h = frame:GetSize()
             if Number(w) and w > 30 then width = w end
             if Number(h) and h > 0 then height = h end
         end
-        totalWidth, totalHeight = width, height
-        items = { { name = display.label, x = 0, y = 0 } }
+        return PaintSwing(body, display, frame, width, height)
     else
         local ok, configured, count = pcall(CooldownItems, frame)
         items = ok and configured or {}
@@ -234,25 +414,22 @@ local function PaintSample(preview, display, frame)
         item:ClearAllPoints()
         item:SetPoint("TOPLEFT", body, "TOPLEFT", data.x, -data.y)
         item:SetSize(width, height)
-        item.icon:SetShown(not swing)
-        if not swing then
-            item.icon:SetTexture(data.icon)
-            item.icon:SetSize(height - 4, height - 4)
-        end
-        local isBar = swing or bar
+        item.icon:SetTexture(data.icon)
+        item.icon:SetSize(height - 4, height - 4)
+        local isBar = bar
         item.fill:SetShown(isBar)
         item.label:SetShown(isBar)
         item.time:SetShown(isBar)
         if isBar then
-            local inset = swing and 2 or height
+            local inset = height
             item.fill:ClearAllPoints()
-            item.fill:SetPoint("TOPLEFT", inset, -2)
-            item.fill:SetSize(math.max(1, (width - inset - 2) * 0.62), math.max(1, height - 4))
+            item.fill:SetPoint("TOPLEFT", inset, -height / 8)
+            item.fill:SetSize(math.max(1, (width - inset - width / 128) * 0.62), math.max(1, height * 0.75))
             item.label:ClearAllPoints()
             item.label:SetPoint("LEFT", inset + 5, 0)
             item.label:SetPoint("RIGHT", item.time, "LEFT", -4, 0)
             item.label:SetText(data.name)
-            item.time:SetText(swing and "1.2 s" or "8 s")
+            item.time:SetText("8 s")
         end
         item:Show()
     end
@@ -272,7 +449,7 @@ end
 local function Pointer()
     local x, y = GetCursorPosition()
     local scale = Dock.Canvas:GetEffectiveScale()
-    return x / scale, y / scale
+    if Number(x) and Number(y) and Number(scale) and scale > 0 then return x / scale, y / scale end
 end
 
 local function StopPreviewDrag(preview, save)
@@ -293,6 +470,7 @@ end
 local function StartPreviewDrag(preview, resize)
     if not Dock:CanEditFloatingOpacity() then return end
     local cursorX, cursorY = Pointer()
+    if not cursorX then return end
     local percent = Timers:GetScale(preview.key)
     local drag = { x = cursorX, y = cursorY, resize = resize, percent = percent, dx = 0, dy = 0 }
     preview.drag = drag
@@ -301,6 +479,7 @@ local function StartPreviewDrag(preview, resize)
     local w, h = preview:GetSize()
     preview:SetScript("OnUpdate", function()
         local mouseX, mouseY = Pointer()
+        if not mouseX then return end
         local dx, dy = mouseX - drag.x, mouseY - drag.y
         if resize then
             local ratio = 1 + 2 * (dx * w - dy * h) / (w * w + h * h)
@@ -339,6 +518,7 @@ local function ShowPreview(display, frame, x, y, scale)
         end)
         preview:SetScript("OnDragStart", function(self) StartPreviewDrag(self, false) end)
         preview:SetScript("OnDragStop", function(self) StopPreviewDrag(self, true) end)
+        Dock.Options:BindLayoutClick(preview, "timer", key)
         preview.body = CreateFrame("Frame", nil, preview)
         preview.body:SetPoint("CENTER")
         preview.body.items = {}
@@ -354,13 +534,17 @@ local function ShowPreview(display, frame, x, y, scale)
         preview:Hide()
     end
     if preview.drag then return end
-    if not preview:IsShown() or preview.source ~= frame or preview.dirty then
+    if display.group == "swings" or not preview:IsShown() or preview.source ~= frame or preview.dirty then
         PaintSample(preview, display, frame)
         preview.source, preview.dirty = frame, false
     end
     preview.x, preview.y, preview.scale = x, y, scale
     PlacePreview(preview, x, y, scale)
-    preview.body:SetAlpha(Timers:GetOpacity(key) / 100)
+    local alpha = Timers:GetOpacity(key) / 100
+    if display.group == "swings" and frame and masks[frame] and Timers:SwingStyle(key) ~= "ForeverDock" then
+        alpha = alpha * masks[frame].native
+    end
+    preview.body:SetAlpha(alpha)
     preview:Show()
 end
 
@@ -371,10 +555,6 @@ local function FallbackPosition(key)
             return { x = w / 2, y = h * 0.55 + (4 - index) * 40, ratio = 1 }
         end
     end
-end
-
-function Timers:GetNativeFrame(key)
-    return known[key] and _G[known[key].frame]
 end
 
 function Timers:HasLayout(key)
@@ -410,6 +590,13 @@ function Timers:SetOpacity(key, value)
     if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) then return end
     profile.timerLayouts[key].opacity = math.max(5, math.min(100, value))
     self:Refresh()
+end
+
+function Timers:ResetPosition(key)
+    if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) then return end
+    local saved = profile.timerLayouts[key]
+    saved.x, saved.y = nil, nil
+    self:RefreshLayout()
 end
 
 function Timers:Move(key, dx, dy)
@@ -450,6 +637,11 @@ function Timers:RefreshLayout()
             if original then
                 owned[frame] = original
                 previewSource = frame
+                if display.group == "swings" then
+                    local width, height = frame:GetSize()
+                    Stretch(frame, original, key, "width", width, frame.SetWidth)
+                    Stretch(frame, original, key, "height", height, frame.SetHeight)
+                end
                 local x, y, factor = Geometry(key, original)
                 local targetScale = original.scale * factor
                 local currentScale = frame:GetScale()
@@ -457,16 +649,16 @@ function Timers:RefreshLayout()
                     local scale = frame.SetScaleBase or frame.SetScale
                     scale(frame, targetScale)
                 end
-                local ratio = Dock.Canvas:GetEffectiveScale() / frame:GetEffectiveScale()
+                local ratio = CanvasRatio(frame)
                 local current = Dock.ReadNativePoints(frame)
                 local point = current and current[1]
-                if not point or #current ~= 1 or point[1] ~= "CENTER" or point[2] ~= Dock.Canvas
-                    or point[3] ~= "BOTTOMLEFT" or math.abs(point[4] - x * ratio) > 0.01
-                    or math.abs(point[5] - y * ratio) > 0.01 then
+                if ratio and current and (not point or #current ~= 1 or point[1] ~= "CENTER" or point[2] ~= Dock.Canvas
+                    or point[3] ~= "BOTTOMLEFT" or math.abs(point[4] - x / ratio) > 0.01
+                    or math.abs(point[5] - y / ratio) > 0.01) then
                     local clear = frame.ClearAllPointsBase or frame.ClearAllPoints
                     local place = frame.SetPointBase or frame.SetPoint
                     clear(frame)
-                    place(frame, "CENTER", Dock.Canvas, "BOTTOMLEFT", x * ratio, y * ratio)
+                    place(frame, "CENTER", Dock.Canvas, "BOTTOMLEFT", x / ratio, y / ratio)
                 end
             end
         else
@@ -485,6 +677,28 @@ function Timers:RefreshLayout()
     end
 end
 
+-- Include empty followers too. Their reserved dimensions outlive the active spells.
+function Timers:IncludeRollBounds(role, include)
+    if not rules then return end
+    for _, display in ipairs(self.displays) do
+        local key = display.key
+        if followers[rules[key]] == role then
+            local frame, sample = _G[display.frame], previews[key]
+            local region = sample and sample:IsShown() and sample or frame
+            if region and not (region.IsForbidden and region:IsForbidden()) then
+                local x = region:GetCenter()
+                local width = region:GetWidth()
+                local ratio = CanvasRatio(region)
+                if Number(x) and Number(width) and Number(ratio) then
+                    local reserve = display.group == "swings" and 220 or iconSizes[key] or 40
+                    width = math.max(width, reserve)
+                    include((x - width / 2) * ratio, width * ratio)
+                end
+            end
+        end
+    end
+end
+
 function Timers:AddLayoutPreviewRegions(role, regions)
     if not rules then return end
     for _, display in ipairs(self.displays) do
@@ -493,12 +707,6 @@ function Timers:AddLayoutPreviewRegions(role, regions)
             regions[#regions + 1] = { region, display.label }
         end
     end
-end
-
-function Timers:GetLayoutPreviewRegion(role)
-    local regions = {}
-    self:AddLayoutPreviewRegions(role, regions)
-    return regions[1] and regions[1][1]
 end
 
 function Timers:Init(settings)
@@ -548,6 +756,7 @@ function Timers:Refresh()
         end)
     end
     local preview = settings and settings:IsVisible()
+    if isSecret(preview) then preview = false end
     local offenseVisible = Dock.Bars:IsCombatVisible("offense")
     local healingVisible = Dock.Bars:IsCombatVisible("healing")
     for _, display in ipairs(self.displays) do
@@ -558,6 +767,12 @@ function Timers:Refresh()
             local hide = Previewing(display.key) or (mode and (not cooldown or not preview)
                 and not ((mode == "enemy" and offenseVisible) or (mode == "friendly" and healingVisible)))
             local opacity = self:GetOpacity(display.key) / 100
+            if not cooldown then
+                local enabled = self:HasLayout(display.key)
+                    and not (EditModeManagerFrame and EditModeManagerFrame.editModeActive)
+                    and not (frame.IsForbidden and frame:IsForbidden())
+                if ShowSwing(frame, display, enabled, hide, opacity) then hide = true end
+            end
             if hide or opacity < 1 then
                 -- Touch only the frame's presentation. Blizzard owns its
                 -- item pool, tooltip widgets and combat aura updates.
@@ -578,6 +793,12 @@ function Timers:Apply()
     if not loader then
         loader = CreateFrame("Frame")
         loader:SetScript("OnEvent", function(_, event)
+            -- Retry only on a meaningful transition, never on the refresh
+            -- queued by SyncSwing itself.
+            if next(failed) and (event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_TARGET_CHANGED"
+                or event == "PLAYER_EQUIPMENT_CHANGED") then
+                failed = {}
+            end
             if event == "COOLDOWN_VIEWER_DATA_LOADED" or event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED"
                 or event == "SPELLS_CHANGED" or event == "PLAYER_EQUIPMENT_CHANGED"
                 or event == "EDIT_MODE_LAYOUTS_UPDATED" then
@@ -603,6 +824,7 @@ end
 
 function Timers:Relinquish()
     running = false
+    failed = {}
     if loader then loader:UnregisterAllEvents() end
     selectedPreview, layoutPreview = nil, nil
     for _, preview in pairs(previews) do HidePreview(preview) end
@@ -610,6 +832,7 @@ function Timers:Relinquish()
         RestorePoint(frame, original)
         owned[frame] = nil
     end
+    for _, view in pairs(swings) do view:Hide() end
     for frame, mask in pairs(masks) do Unmask(frame, mask) end
     return true
 end

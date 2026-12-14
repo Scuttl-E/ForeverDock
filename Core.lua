@@ -17,6 +17,7 @@ local storageCandidates = { 4, 5, 2, 3, 6, 7, 8 }
 local extensionEdges = { left = true, right = true, top = true, bottom = true }
 local floatingTargetDefaults = { enemy = "offense", friendly = "healing" }
 local floatingRoles = { offense = true, healing = true, none = true }
+local activations = { follow = true, combat = true, enemy = true }
 local floatingDisplays = { always = true, targets = true, rules = true, offense = true, healing = true }
 
 local function Print(message)
@@ -151,6 +152,7 @@ local function InitProfile(profile)
     local existingProfile = next(settings) ~= nil
     if type(settings.components) ~= "table" then settings.components = {} end
     Dock.QuestRoutes.Init(settings)
+    Dock.SituationalFrames:Init(settings)
     settings.theme = Dock.Theme.SetTheme(settings.theme)
     settings.classControlsMode = settings.classControlsMode == "native" and "native" or "auto"
     InitCombatGrid(settings)
@@ -166,6 +168,7 @@ local function InitProfile(profile)
             and not Dock.Layout.RoleEnabled(settings, settings.floatingDisplay)) then
         settings.floatingDisplay = "targets"
     end
+    if not activations[settings.floatingActivation] then settings.floatingActivation = "follow" end
     if not floatingDisplays[settings.floatingDisplay] then settings.floatingDisplay = "targets" end
     if type(settings.healingBar) ~= "table" then settings.healingBar = {} end
     InitCombatGrid(settings.healingBar)
@@ -359,7 +362,7 @@ local function Restore()
     applied, currentLayout = false, nil
     Dock.Options:Close()
     local issues = {}
-    for _, name in ipairs({ "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "SituationalFrames", "Bars", "CombatRows" }) do
+    for _, name in ipairs({ "LootRolls", "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "SituationalFrames", "Bars", "CombatRows" }) do
         local module = Dock[name]
         if module then
             local ok, restored, reason = pcall(module.Relinquish, module)
@@ -416,7 +419,7 @@ local function Apply(requireCompleteLayout)
         if not controlsPlaced then error(controlsError or "The class controls could not be placed.", 0) end
         Dock.PartyCompass:Apply(layout, settings)
         Dock.Player:Apply(layout, settings.immersiveMode == true)
-        Dock.Portrait:Apply(layout.portrait, layout)
+        Dock.Portrait:Apply(layout.portrait, layout, settings.keepPlayerFrame)
         Dock.QuestRoutes.SyncTrackerProvider()
         Dock.Panels:Apply(layout, profile)
         local chatEnabled = Dock.Layout.Managed(settings, "chat")
@@ -439,6 +442,7 @@ local function Apply(requireCompleteLayout)
         Dock.ObjectiveSkin:Apply(layout, settings)
         Dock.Appearance:Apply()
         Dock.TimerVisibility:Apply()
+        Dock.LootRolls:Apply(settings, layout)
         if layout.storageBar then
             settings.floatingStorage = layout.storageBar
         end
@@ -498,6 +502,7 @@ local function FloatingProfile(kind)
 end
 
 function Dock:OnCombatBarVisibilityChanged(visible, kind)
+    if visible then Dock.LootRolls:Remember(kind) end
     if active and applied then
         Dock.SituationalFrames:Refresh()
         local profile = FloatingProfile(kind)
@@ -544,6 +549,13 @@ function Dock:SaveProfile(slot, name)
     if type(name) ~= "string" or name == "" or not CanAdjust() then return false end
     ProfileStore().slots[slot] = { name = name, settings = Dock.CopyPreferences(settings) }
     Print(("Profile ‘%s’ saved."):format(name))
+    return true
+end
+
+function Dock:RenameProfile(slot, name)
+    local entry = ProfileStore().slots[slot]
+    if not entry or not CanAdjust() or type(name) ~= "string" or name == "" then return false end
+    entry.name = name
     return true
 end
 
@@ -764,6 +776,12 @@ function Dock:SetSituationalGroup(role, field, value, vertical)
     return ApplySettings(settings, { situationalGroups = groups })
 end
 
+function Dock:ResetSituationalBarPosition(role)
+    if not CanAdjust() or (role ~= "offense" and role ~= "healing") then return end
+    local base = role == "healing" and defaultLayout.healingBar or defaultLayout
+    return ApplySettings(FloatingProfile(role), { combatXOffset = base.combatXOffset, combatOffset = base.combatOffset })
+end
+
 function Dock:MoveSituationalBar(role, dx, dy)
     if not CanAdjust() then return false end
     local profile = FloatingProfile(role)
@@ -776,28 +794,32 @@ function Dock:MoveSituationalBar(role, dx, dy)
     })
 end
 
-function Dock:SetSituationalFrame(key, field, value, vertical)
+function Dock:SetNativeFrame(field, value)
     if not CanAdjust() then return false end
-    for _, entry in ipairs(Dock.SituationalFrames.Entries) do
-        if entry.key == key then
-            if field == "Position" and type(value) == "number" and type(vertical) == "number" then
-                return ApplySettings(settings, {
-                    [key .. "X"] = BoundedInteger(value, 0, -2000, 2000),
-                    [key .. "Y"] = BoundedInteger(vertical, 0, -2000, 2000),
-                })
-            end
-            if (field == "" or field == "ShowAuras" or (field == "KeepNative" and entry.unit == "target"))
-                and type(value) == "boolean" then
-                return ApplySettings(settings, { [key .. field] = value })
-            end
-            if type(value) ~= "number" then return false end
-            if field == "Scale" or field == "AuraScale" then value = BoundedInteger(value, 100, 50, 200)
-            elseif field == "X" or field == "Y" then value = BoundedInteger(value, 0, -2000, 2000)
-            else return false end
-            return ApplySettings(settings, { [key .. field] = value })
-        end
+    if (field == "keepPlayerFrame" and type(value) == "boolean")
+        or (field == "nativeTargetMode" and (value == "auto" or value == "keep" or value == "hide")) then
+        return ApplySettings(settings, { [field] = value })
     end
     return false
+end
+
+function Dock:SetSituationalFrame(key, field, value, vertical)
+    local frames = Dock.SituationalFrames
+    if not CanAdjust() or not frames.Modes[key] then return false end
+    if field == "Position" then
+        return ApplySettings(settings, {
+            [key .. "X"] = BoundedInteger(value, 0, -2000, 2000),
+            [key .. "Y"] = BoundedInteger(vertical, 0, -2000, 2000),
+        })
+    elseif field == "Appearance" then
+        local changes = frames:Appearance(settings, key, value)
+        return changes and ApplySettings(settings, changes) or false
+    end
+    local range = frames.Ranges[field]
+    if range and type(value) == "number" then
+        value = BoundedInteger(value, frames:Read(settings, key, field), range[1], range[2])
+    elseif not frames:Valid(key, field, value) then return false end
+    return ApplySettings(settings, { [key .. field] = value })
 end
 
 function Dock:IsImmersiveMode()
@@ -827,6 +849,9 @@ function Dock:SetImmersiveOption(key, enabled)
         return true
     end
     if not CanAdjust() then return false end
+    if key == "immersiveMode" and enabled ~= self:IsImmersiveMode() then
+        self.Appearance:BeginImmersiveFade()
+    end
     if not ApplySettings(settings, { [key] = enabled }) then return false end
     if settings.immersiveMode and settings.immersiveWakeChat == false then Dock.Chat:ClearMessageWake() end
     return true
@@ -985,9 +1010,13 @@ function Dock:SetSituationalBarEnabled(role, enabled)
     return ApplySettings(settings, changes)
 end
 
-function Dock:SetFloatingCombat(role, enabled)
-    if type(enabled) ~= "boolean" or not CanAdjust() or not Dock.Layout.RoleEnabled(settings, role) then return false end
-    return ApplySettings(settings.floatingCombat, { [role] = enabled })
+function Dock:SetFloatingCombat(mode)
+    if not settings or not CanAdjust() then return false end
+    if mode ~= "none" and mode ~= "offense" and mode ~= "healing" and mode ~= "last" then return false end
+    return ApplySettings(settings.floatingCombat, {
+        offense = mode == "offense" or mode == "last",
+        healing = mode == "healing" or mode == "last",
+    })
 end
 
 function Dock:SetFloatingSource(role, bar)
@@ -1006,6 +1035,11 @@ function Dock:SetFloatingTarget(target, role)
     if not floatingTargetDefaults[target] or not floatingRoles[role]
         or not settings or not CanAdjust() or (role ~= "none" and not Dock.Layout.RoleEnabled(settings, role)) then return false end
     return ApplySettings(settings.floatingTargets, { [target] = role })
+end
+
+function Dock:SetFloatingActivation(mode)
+    if not activations[mode] or not settings or not CanAdjust() then return false end
+    return ApplySettings(settings, { floatingActivation = mode })
 end
 
 function Dock:SetFloatingDisplay(display)
@@ -1082,7 +1116,8 @@ end
 
 function Dock:AdjustCombatGap(axis, index, delta, kind)
     local field = combatGapFields[axis]
-    if not field or not CanChangeCombatValue(delta) then return end
+    if not field or not CanAdjust() then return end
+    if delta ~= "auto" and (type(delta) ~= "number" or delta ~= delta) then return end
     local profile = FloatingProfile(kind)
     if not profile then return end
     local rows, columns = Dock.Layout.GetCombatGapAxes(profile)
@@ -1090,6 +1125,10 @@ function Dock:AdjustCombatGap(axis, index, delta, kind)
     if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index >= limit then return end
     local gaps = {}
     for boundary, value in pairs(profile[field]) do gaps[boundary] = value end
+    if delta == "auto" then
+        gaps[index] = nil
+        return ApplySettings(profile, { [field] = gaps })
+    end
     local current = gaps[index]
     if current == nil then
         local layout = ComputeLayout()
@@ -1100,6 +1139,15 @@ function Dock:AdjustCombatGap(axis, index, delta, kind)
     if value == current then return end
     gaps[index] = value
     return ApplySettings(profile, { [field] = gaps })
+end
+
+function Dock:ResetCombatButtonOffset(index, kind)
+    if not CanAdjust() then return end
+    local profile = FloatingProfile(kind)
+    if not profile or not profile.combatButtonOffsets[index] then return end
+    local offsets = Dock.CopyPreferences(profile.combatButtonOffsets)
+    offsets[index] = nil
+    return ApplySettings(profile, { combatButtonOffsets = offsets })
 end
 
 function Dock:AdjustCombatButton(index, axis, delta, kind)
@@ -1234,6 +1282,10 @@ SlashCmdList.FOREVERDOCK = function(message)
         settings.combatBackground = false
         if active then Apply() end
         Print("Offensive bar settings reset.")
+    elseif command == "auracheck" then
+        Dock.SituationalFrames:DiagnoseAuras(Print)
+    elseif command == "partycheck" then
+        Dock.PartyCompass:Diagnose(Print)
     elseif command == "status" then
         local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(addonName, "Version")
         Print((version and ("Version " .. version .. ". ") or "") .. (applied and "Active." or "Inactive.") .. (lastError and (" Last error: " .. lastError) or ""))

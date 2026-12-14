@@ -127,6 +127,15 @@ function Chat:CompactChannelLabelsEnabled()
     return settings.appearance.chat.compactChannelLabels ~= false
 end
 
+function Chat:FullChatShortLabelsEnabled()
+    return settings.appearance.chat.fullChatShortLabels == true
+end
+
+function Chat:SetFullChatShortLabelsEnabled(enabled)
+    settings.appearance.chat.fullChatShortLabels = enabled == true
+    if original then Dock.Options:Refresh(settings) end
+end
+
 function Chat:PlayerLevelsEnabled()
     return settings.appearance.chat.playerLevels ~= false
 end
@@ -605,7 +614,7 @@ end
 
 local function ChattynatorIsTyping()
     local input = original and original.editBox
-    return input and input:HasFocus()
+    return input and Dock.ChatDestination.InputActive(input)
 end
 
 local function WatchChattynatorMessages(frame)
@@ -668,13 +677,18 @@ local function WatchChattynatorMessages(frame)
     end)
 end
 
+local function InputVisible(input)
+    local visible = input:IsVisible()
+    return isSecret(visible) or visible
+end
+
 local function NativeChatInputActive()
     local state = original and original.native
     if not state then return false end
     for frame in pairs(state.windows) do
         local input = frame.editBox
-        if input and input:HasFocus() then return true end
-        if input and input:IsVisible() then
+        if input and Dock.ChatDestination.InputActive(input) then return true end
+        if input and InputVisible(input) then
             local draft = input:GetText()
             if isSecret(draft) or (type(draft) == "string" and draft ~= "") then return true end
         end
@@ -682,7 +696,8 @@ local function NativeChatInputActive()
 end
 
 local function ChatMenuIsOpen()
-    return ChatFrameMenuButton:IsMenuOpen()
+    local open = ChatFrameMenuButton:IsMenuOpen()
+    return isSecret(open) or open
 end
 
 local function RestoreCompactInput(state)
@@ -759,15 +774,24 @@ local function SetNativeChatAppearance(rect, tabs)
 end
 
 local function ScaleToUI(frame)
-    return frame:GetEffectiveScale() / Dock.Canvas:GetEffectiveScale()
+    local scale, canvas = frame:GetEffectiveScale(), Dock.Canvas:GetEffectiveScale()
+    if isSecret(scale) or isSecret(canvas) or not scale or not canvas or scale <= 0 or canvas <= 0 then return 1 end
+    return scale / canvas
+end
+
+local function ReadHeight(region)
+    local height = region:GetHeight()
+    if not isSecret(height) and type(height) == "number" then return height end
 end
 
 local function AlignFriendToast()
     local state = original and original.friendToast
-    if not state or not state.frame:IsShown() then return end
+    if not state then return end
     local toast = state.frame
+    local shown = toast:IsShown()
+    if isSecret(shown) or not shown then return end
     local bottom = toast:GetBottom()
-    if not bottom then return end
+    if isSecret(bottom) or not bottom then return end
     local scale = ScaleToUI(toast)
     state.points = CapturePoints(toast)
     -- Keep Blizzard's vertical placement and align the toast with the left chat margin.
@@ -782,12 +806,17 @@ local function PlaceWindow(frame, rect, left, right, bottom, top)
     local x, y = (rect.x + left) / scale, (rect.y + bottom) / scale
     width, height = width / scale, height / scale
     local point, parent, relative, actualX, actualY
-    if frame:GetNumPoints() == 1 then point, parent, relative, actualX, actualY = frame:GetPoint(1) end
+    local count = frame:GetNumPoints()
+    if isSecret(count) then return true end
+    if count == 1 then point, parent, relative, actualX, actualY = frame:GetPoint(1) end
+    -- Leave the current placement intact until WoW exposes the geometry again.
+    if isSecret(point) or isSecret(parent) or isSecret(relative) or isSecret(actualX) or isSecret(actualY) then return true end
     if point ~= "BOTTOMLEFT" or parent ~= Dock.Canvas or relative ~= "BOTTOMLEFT"
         or math.abs(actualX - x) > 0.05 or math.abs(actualY - y) > 0.05 then
         RestorePoints(frame, {{ "BOTTOMLEFT", Dock.Canvas, "BOTTOMLEFT", x, y }})
     end
     local actualWidth, actualHeight = frame:GetSize()
+    if isSecret(actualWidth) or isSecret(actualHeight) then return true end
     if math.abs(actualWidth - width) > 0.05 or math.abs(actualHeight - height) > 0.05 then
         frame:SetSize(width, height)
     end
@@ -800,9 +829,9 @@ local function RefreshNativeContent(state)
     local bottom, inputVisible = state.bottomPadding, false
     for _, window in pairs(state.windows) do
         local input = window.input
-        if input and input:IsVisible() then
+        if input and InputVisible(input) then
             inputVisible = true
-            bottom = math.max(bottom, input:GetHeight() * ScaleToUI(input)
+            bottom = math.max(bottom, (ReadHeight(input) or window.inputHeight or 24) * ScaleToUI(input)
                 + state.inputBottomPadding + descenderClearance + 1)
         end
     end
@@ -828,7 +857,8 @@ end
 local function PlaceChattynator(frame, rect)
     local scale = ScaleToUI(frame)
     -- Chattynator measures its tabs against the window width before applying the tabs' left inset.
-    local tabInset = math.max(0, select(4, frame.TabsBar:GetPoint(1)) or 0) * scale
+    local offset = select(4, frame.TabsBar:GetPoint(1))
+    local tabInset = not isSecret(offset) and math.max(0, offset or 0) * scale or 0
     local previousWidth = frame:GetWidth()
     -- The tabs sit at the window's top edge. The provider's outside toolbar can open above it.
     local moved, reason = PlaceWindow(frame, rect, Chat:GetGeometryValue("left"),
@@ -843,9 +873,12 @@ local function PlaceChattynator(frame, rect)
     -- Reserve the full scaled edit box height inside the window, even before it has focus.
     local messages = frame.ScrollingMessagesWrapper
     messages:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0,
-        (editBox:GetHeight() * inputScale + 6) / ScaleToUI(messages))
+        ((ReadHeight(editBox) or 24) * inputScale + 6) / ScaleToUI(messages))
     frame.ButtonsBar:Update()
-    if math.abs(frame:GetWidth() - previousWidth) > 0.01 then frame.TabsBar:RefreshTabs() end
+    local width = frame:GetWidth()
+    if not isSecret(width) and not isSecret(previousWidth) and math.abs(width - previousWidth) > 0.01 then
+        frame.TabsBar:RefreshTabs()
+    end
     return true
 end
 
@@ -1005,9 +1038,9 @@ local function StyleNativeInput(window)
             DimRegion(window, _G[name .. suffix], 0)
         end
     end
-    window.inputHeight, window.inputTrimHeights = input:GetHeight(), {}
+    window.inputHeight, window.inputTrimHeights = ReadHeight(input), {}
     for _, region in pairs({ input.focusLeft, input.focusMid, input.focusRight }) do
-        window.inputTrimHeights[region] = region:GetHeight()
+        window.inputTrimHeights[region] = ReadHeight(region)
     end
     styledInputs[input] = {}
     TintNativeInput(input)
@@ -1024,6 +1057,9 @@ end
 
 local function SizeNativeInput(window, extraHeight)
     local input = window.input
+    local current = ReadHeight(input)
+    if not current then return end
+    window.inputHeight = window.inputHeight or current
     local _, fontSize = input:GetFont()
     local readableHeight = 24
     if not isSecret(fontSize) and type(fontSize) == "number" then
@@ -1031,11 +1067,12 @@ local function SizeNativeInput(window, extraHeight)
     end
     local baseHeight = math.min(window.inputHeight, readableHeight)
     local height = baseHeight + extraHeight / ScaleToUI(input)
-    if input:GetHeight() ~= height then input:SetHeight(height) end
+    if current ~= height then input:SetHeight(height) end
     for region, stockHeight in pairs(window.inputTrimHeights) do
         local trimHeight = baseHeight < window.inputHeight and math.min(baseHeight, stockHeight) or stockHeight
         if extraHeight > 0 then trimHeight = height end
-        if region:GetHeight() ~= trimHeight then region:SetHeight(trimHeight) end
+        local actual = ReadHeight(region)
+        if actual and actual ~= trimHeight then region:SetHeight(trimHeight) end
     end
 end
 
@@ -1561,8 +1598,8 @@ function Chat:Apply(layout)
     local buttonsRight = frame.buttonSide == "right"
     local moved, reason = PlaceWindow(frame, rect,
         (buttonsRight and 12 or 42) * scale, (buttonsRight and 62 or 30) * scale,
-        (frame.editBox:GetHeight() + 9) * ScaleToUI(frame.editBox),
-        (GENERAL_CHAT_DOCK:GetHeight() + 10) * scale)
+        ((ReadHeight(frame.editBox) or 24) + 9) * ScaleToUI(frame.editBox),
+        ((ReadHeight(GENERAL_CHAT_DOCK) or 22) + 10) * scale)
     if moved then
         SetNativeChatAppearance(rect, GENERAL_CHAT_DOCK)
         Dock.Appearance:SetGroup("chatControls", nil, {})

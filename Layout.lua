@@ -505,6 +505,10 @@ local function Compute(width, height, settings)
     layout.auras = Rect(auraX, actionTop, auraWidth, meterBaseY - actionTop)
     -- Reserve the party lane even when solo, including the largest party badge.
     local companionY = layout.upperDeck.y + layout.upperDeck.height + Size(32)
+    -- Reserve space before combat so secure pet controls never need moving on roster changes.
+    local _, instanceKind
+    if IsInInstance then _, instanceKind = IsInInstance() end
+    local honorLane = not (issecretvalue and issecretvalue(instanceKind)) and instanceKind == "pvp"
     local function CompanionRect(key, x, w, h, auraRise)
         local percent = CombatInteger(settings[key .. "Scale"], 50, 200, 100)
         local factor = percent / 100
@@ -518,6 +522,15 @@ local function Compute(width, height, settings)
         -- Keep room for all four markers, even before a party forms.
         local function CrossesMeter(meter)
             return left < meter.x + meter.width + Size(2) and left + w > meter.x - Size(2)
+        end
+        if honorLane and CrossesMeter(layout.health) then
+            local clearance = layout.honor.y + plateHeight + 3
+            if settings.partyCompassEnabled ~= false and settings.partyShowBattlegrounds ~= false then
+                clearance = clearance + 24
+            end
+            if companionY + dy.current < clearance and companionY + dy.current + h + topInset > layout.honor.y then
+                dy.current = min(dy.maximum, clearance - companionY)
+            end
         end
         local belowMarkers = meterY + plateHeight - Size(3)
         local overlapsMarkers = settings.partyCompassEnabled ~= false and dy.current < 0

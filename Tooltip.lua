@@ -13,7 +13,6 @@ local preferences, nativeSuppressed
 local nativeAlphas = setmetatable({}, { __mode = "k" })
 local unitLeftInset, unitBottomInset = 8, 17
 local isSecret = issecretvalue or function() return false end
-local isSecretTable = issecrettable or function() return false end
 
 local function IsPositiveNumber(value)
     return not isSecret(value) and type(value) == "number" and value > 0 and value < math.huge
@@ -218,7 +217,7 @@ local function WorldTooltip(tip)
     local types = Enum and Enum.TooltipDataType
     if types and tip.GetPrimaryTooltipData then
         local ok, data = pcall(tip.GetPrimaryTooltipData, tip)
-        if ok and not isSecret(data) and type(data) == "table" and not isSecretTable(data) then
+        if ok and Dock.IsReadableTable(data) then
             local kind = data.type
             if not isSecret(kind) and kind ~= nil then
                 return kind == types.Unit or kind == types.Object, kind == types.Unit

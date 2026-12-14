@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: ForeverDock
 ## Notes: Standalone dock with secure action buttons. /fd for controls.
-## Version: 0.5.0-beta.13
+## Version: 0.5.0-beta.14
 ## SavedVariablesPerCharacter: ForeverDockDB, ForeverDockProfiles, ForeverDockChatDestination
 ## OptionalDeps: Chattynator, Questie, Leatrix_Plus
 
@@ -23,6 +23,7 @@ ClassControls.lua
 PartyBearing.lua
 PartyCompass.lua
 NativeStatus.lua
+LootRolls.lua
 Player.lua
 Companions.lua
 SituationalFrames.lua

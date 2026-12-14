@@ -9,7 +9,6 @@ local auraFilters = { "HARMFUL", "HELPFUL" }
 local petAuraCount = 6
 local hawkSpell = 1293241
 local isSecret = issecretvalue or function() return false end
-local isSecretTable = issecrettable or function() return false end
 
 local function RefreshPetAuras()
     local shown = 0
@@ -17,7 +16,7 @@ local function RefreshPetAuras()
         for _, filter in ipairs(auraFilters) do
             for index = 1, petAuraCount - shown do
                 local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "pet", index, filter)
-                if not ok or isSecret(aura) or isSecretTable(aura) or not aura then break end
+                if not ok or not Dock.IsReadableTable(aura) then break end
                 shown = shown + 1
                 local badge = pet.auras[shown]
                 badge.icon:SetTexture(aura.icon)
@@ -60,7 +59,8 @@ local function RefreshPetPower()
 end
 
 local function RefreshPet(_, event)
-    if not UnitExists("pet") then return end
+    local exists = UnitExists("pet")
+    if isSecret(exists) or not exists then return end
     if event == "UNIT_AURA" then RefreshPetAuras(); return end
     if event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" then
         RefreshPetPower()
@@ -88,11 +88,7 @@ local function CreatePet(parent)
     local channel = CreateFrame("Frame", nil, pet)
     channel:SetPoint("TOPLEFT", 12, -3)
     channel:SetPoint("BOTTOMRIGHT", 0, 8)
-    Dock.Theme.Backdrop(channel, "meter")
-    local meter = CreateFrame("StatusBar", nil, channel)
-    meter:SetPoint("TOPLEFT", 3, -3)
-    meter:SetPoint("BOTTOMRIGHT", -3, 3)
-    meter:SetStatusBarTexture(Dock.Theme.ResourceFill)
+    local meter = Dock.Theme.ResourceMeter(channel)
     meter:SetStatusBarColor(0.21, 0.58, 0.18)
     pet.health = meter
     pet.nameText = meter:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -105,11 +101,7 @@ local function CreatePet(parent)
     local powerChannel = CreateFrame("Frame", nil, pet)
     powerChannel:SetPoint("TOPLEFT", channel, "BOTTOMLEFT", 10, 0)
     powerChannel:SetPoint("BOTTOMRIGHT", pet, "BOTTOMRIGHT", 0, 1)
-    Dock.Theme.Backdrop(powerChannel, "meter")
-    local power = CreateFrame("StatusBar", nil, powerChannel)
-    power:SetPoint("TOPLEFT", 3, -1)
-    power:SetPoint("BOTTOMRIGHT", -3, 1)
-    power:SetStatusBarTexture(Dock.Theme.ResourceFill)
+    local power = Dock.Theme.ResourceMeter(powerChannel)
     pet.powerChannel, pet.power = powerChannel, power
     local picture = CreateFrame("Frame", nil, pet)
     picture:SetFrameLevel(meter:GetFrameLevel() + 1)
@@ -212,14 +204,16 @@ local function RefreshSummons(native)
     local hawkName = hunter and C_Spell.GetSpellName(hawkSpell)
     for source in native.totemPool:EnumerateActive() do
         local slot = source.slot
-        if slot and source:IsShown() then
+        local shown = not isSecret(slot) and slot and source:IsShown()
+        if not isSecret(shown) and shown then
             if not hunter then
                 slots[slot] = source
             else
                 local _, _, _, _, icon, _, spell = GetTotemInfo(slot)
                 -- Secret icon and time values can be passed directly to WoW's widgets.
-                if (not isSecret(spell) and spell and spell ~= 0 and hawkName and C_Spell.GetSpellName(spell) == hawkName)
-                    or (not isSecret(icon) and hawkIcon and icon == hawkIcon)
+                local name = not isSecret(spell) and spell and spell ~= 0 and C_Spell.GetSpellName(spell)
+                if (not isSecret(name) and not isSecret(hawkName) and hawkName and name == hawkName)
+                    or (not isSecret(icon) and not isSecret(hawkIcon) and hawkIcon and icon == hawkIcon)
                     or (isSecret(icon) and (isSecret(spell) or not spell or spell == 0)) then
                     slots[slot] = source
                 end

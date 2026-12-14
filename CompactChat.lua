@@ -96,7 +96,9 @@ end
 
 local function IsReadable(frame)
     local alpha = frame:GetAlpha()
-    return not isSecret(alpha) and alpha > 0 and frame:IsVisible()
+    if isSecret(alpha) or not alpha or alpha <= 0 then return false end
+    local visible = frame:IsVisible()
+    return not isSecret(visible) and visible
 end
 
 function Compact:Deliver(frame, message, countUnread, wake, whisper, lineID, r, g, b, source)

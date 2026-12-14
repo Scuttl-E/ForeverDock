@@ -9,7 +9,6 @@ local fadeDuration = 0.2
 local rows, snapshot = {}, nil
 local horizontalInset, verticalInset, bottomClearance = 16, 14, 2
 local isSecret = issecretvalue or function() return false end
-local isSecretTable = issecrettable or function() return false end
 
 function Card:RefreshWindowSkin(shown)
     if frame then Dock.Theme.SetWindowSurface(frame, "tooltip", shown) end
@@ -51,7 +50,7 @@ local function ReadLine(region, source, key)
     -- Some producers shorten the displayed string itself. Use the full
     -- tooltip-data text only when its prefix matches what the player sees.
     local prefix = text:match("^(.-)%.%.%.$") or text:match("^(.-)…$")
-    if prefix and prefix ~= "" and not isSecret(source) and type(source) == "table" and not isSecretTable(source) then
+    if prefix and prefix ~= "" and Dock.IsReadableTable(source) then
         local full = source[key]
         if not isSecret(full) and type(full) == "string" and #full > #prefix and full ~= text
             and full:sub(1, #prefix) == prefix then
@@ -65,7 +64,7 @@ local function ReadTooltip(tip, dockSkin, world)
     local types = Enum and Enum.TooltipDataType
     if not types or not tip.GetPrimaryTooltipData then return end
     local data = tip:GetPrimaryTooltipData()
-    if isSecret(data) or type(data) ~= "table" or isSecretTable(data)
+    if not Dock.IsReadableTable(data)
         or isSecret(data.type) or data.type == nil then return end
     local kind = data.type
     if world then
@@ -90,7 +89,7 @@ local function ReadTooltip(tip, dockSkin, world)
     local sourceLines = data.lines
     -- Questie can replace or append lines, so the raw payload's indices do
     -- not necessarily match the rendered quest rows.
-    if world or isSecret(sourceLines) or type(sourceLines) ~= "table" or isSecretTable(sourceLines) then
+    if world or not Dock.IsReadableTable(sourceLines) then
         sourceLines = nil
     end
     for index = 1, count do

@@ -7,7 +7,6 @@ local metersPerYard = 0.9144
 local fullTurn = 2 * math.pi
 local classicContinents = { [0] = "Eastern Kingdoms", [1] = "Kalimdor" }
 local isSecret = issecretvalue or function() return false end
-local isSecretTable = issecrettable or function() return false end
 
 local function IsNumber(value)
     return not isSecret(value) and type(value) == "number"
@@ -37,7 +36,7 @@ local function MapContinent(unit, includeZone)
     for _ = 1, 8 do
         if not IsNumber(map) or map <= 0 then return end
         local read, info = pcall(C_Map.GetMapInfo, map)
-        if not read or isSecret(info) or type(info) ~= "table" or isSecretTable(info) then return end
+        if not read or not Dock.IsReadableTable(info) then return end
         local mapType = info.mapType
         if not IsNumber(mapType) then return end
         if mapType == mapTypes.Continent then return map, MapName(info), zone end

@@ -8,78 +8,182 @@ Frames.Entries = {
     { key = "situationalFriendly", label = "Friendly target", role = "healing", unit = "target", offset = 185, reaction = UnitIsFriend },
 }
 
+local classic = {
+    Portrait = true, Mirror = false, Resource = true, Name = "inside", Align = "auto",
+    HealthText = "none", ResourceText = "none", Width = 180, Height = 22,
+    Scale = 100, Opacity = 100, AuraScale = 100, ShowAuras = false, AuraAbove = false,
+}
+local presets = {
+    classic = {}, compact = { Portrait = false },
+    minimal = { Portrait = false, Resource = false },
+    nameplate = { Portrait = false, Name = "above", Align = "CENTER" },
+}
+Frames.Modes = {
+    situationalPlayer = {"off", "always", "combat", "offense", "healing", "either"},
+    situationalEnemy = {"off", "target", "combat", "offense"},
+    situationalFriendly = {"off", "target", "combat", "healing"},
+}
+Frames.Ranges = { Width = {100, 420}, Height = {16, 54}, Scale = {50, 200}, Opacity = {0, 100},
+    AuraScale = {50, 200}, X = {-2000, 2000}, Y = {-2000, 2000} }
+local values = { Name = {inside=true, above=true, hidden=true}, Align = {auto=true, LEFT=true, CENTER=true, RIGHT=true} }
+local numbers = {none=true, percent=true, current=true, both=true}
+values.HealthText, values.ResourceText = numbers, numbers
+
+function Frames:Read(profile, key, field)
+    local v = profile[key .. field]
+    if v ~= nil then return v end
+    if field == "X" or field == "Y" then return 0 end
+    return classic[field]
+end
+
+function Frames:Valid(key, field, v)
+    if field == "Visibility" then
+        for _, mode in ipairs(self.Modes[key]) do if v == mode then return true end end
+        return false
+    end
+    if values[field] then return values[field][v] == true end
+    return type(v) == "boolean" and (type(classic[field]) == "boolean"
+        or (field == "KeepNative" and key ~= "situationalPlayer"))
+end
+
+function Frames:Init(profile)
+    for _, entry in ipairs(self.Entries) do
+        local key = entry.key
+        if not self:Valid(key, "Visibility", profile[key .. "Visibility"]) then
+            profile[key .. "Visibility"] = profile[key] == true and entry.role or "off"
+        end
+        profile[key] = nil
+    end
+end
+
+function Frames:Appearance(profile, key, source)
+    local changes = {}
+    if not presets[source] and not self.Modes[source] then return end
+    for field, default in pairs(classic) do
+        local v
+        if presets[source] then v = presets[source][field]
+        else v = self:Read(profile, source, field) end
+        if v == nil then v = default end
+        changes[key .. field] = v
+    end
+    return changes
+end
+
+function Frames:Preset(profile, key)
+    for name, preset in pairs(presets) do
+        local same = true
+        for field, default in pairs(classic) do
+            local v = preset[field]
+            if v == nil then v = default end
+            if self:Read(profile, key, field) ~= v then same = false break end
+        end
+        if same then return name end
+    end
+    return "custom"
+end
+
+function Frames:Follows(profile, entry, role)
+    local mode = profile[entry.key .. "Visibility"]
+    return mode == role or mode == "either"
+end
+
 local frames, settings, preview, nativeAlpha = {}
 local moving
 local outlines = {}
 local actionHandle, layoutDrag
 local events = CreateFrame("Frame")
 local isSecret = issecretvalue or function() return false end
-local canAccessTable = canaccesstable or function() return true end
-local auraFilters = { "HELPFUL", "HARMFUL" }
-local previewIcons = { 135987, 136243 }
-local iconsPerRow = 6
-local auraScanLimit = 40
-
-local function PaintAuraIcon(strip, index, texture)
-    local icon = strip.icons[index]
-    if not icon then
-        icon = strip:CreateTexture(nil, "ARTWORK")
-        icon:SetSize(20, 20)
-        icon:SetPoint("TOPLEFT", strip, "TOPLEFT", ((index - 1) % iconsPerRow) * 22,
-            -math.floor((index - 1) / iconsPerRow) * 22)
-        strip.icons[index] = icon
-    end
-    icon:SetTexture(texture)
-    icon:Show()
+-- WoW owns live aura selection, textures and expiration. Only the layout
+-- preview uses addon-owned textures, never combat aura records.
+local auraSize = 20
+local function InitAuraIcon(button)
+    -- Flow layout reserves space but only anchors the pooled button.
+    button:SetSize(auraSize, auraSize)
+    local icon = button:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints(button)
+    button:SetIcon(icon)
+    button:EnableMouse(false)
 end
 
-local function RefreshAuras(frame, unit, sample)
-    local strip, shown = frame.auras, 0
-    if sample then
-        for index, texture in ipairs(previewIcons) do
-            PaintAuraIcon(strip, index, texture)
-            shown = index
-        end
-    elseif C_UnitAuras and C_UnitAuras.GetAuraDataByIndex
-        and not (C_Secrets and C_Secrets.ShouldAurasBeSecret and C_Secrets.ShouldAurasBeSecret()) then
-        local isRestricted = C_Secrets and C_Secrets.ShouldUnitAuraIndexBeSecret
-        for _, filter in ipairs(auraFilters) do
-            local count = 0
-            for index = 1, auraScanLimit do
-                if not (isRestricted and isRestricted(unit, index, filter)) then
-                    local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, index, filter)
-                    if not ok then break end
-                    if not isSecret(aura) then
-                        if aura == nil then break end
-                        if type(aura) == "table" and canAccessTable(aura) then
-                            count, shown = count + 1, shown + 1
-                            PaintAuraIcon(strip, shown, aura.icon)
-                            if count >= iconsPerRow then break end
-                        end
-                    end
-                end
-            end
-        end
+local function ConfigureAuras(strip, entry, enabled)
+    local container = strip.container
+    if not enabled then
+        if container then container:SetEnabled(false) end
+        return
     end
-    for index = shown + 1, #strip.icons do strip.icons[index]:Hide() end
+    if not container then
+        container = CreateFrame("AuraContainer", nil, strip, "CustomAuraContainerTemplate")
+        strip.container = container
+        container:SetSize(1, 1)
+        container:SetUnit(entry.unit)
+        container:SetFlowLayoutAxis(AnchorUtil.FlowLayoutAxis.Horizontal)
+        container:SetFlowLayoutPadding(0, 0, 0, 0)
+        container:SetFlowLayoutMaximumLineSize(132)
+        local filters = AuraUtil.AuraFilters
+        local function Group(key, filter, order)
+            container:AddAuraGroup(key, filter, {
+                maxFrameCount = 6,
+                sortMethod = AuraContainerSortMethod.Default,
+                sortDirection = AuraContainerSortDirection.Normal,
+                initializeFrame = InitAuraIcon,
+                layout = { elementWidth = auraSize, elementHeight = auraSize, elementSpacing = 2,
+                    lineSpacing = 2, groupLineSpacing = 2, layoutIndex = order },
+            })
+        end
+        Group("Debuffs", AuraUtil.CreateFilterString(filters.Harmful, filters.IncludeNameplateOnly), entry.hostile and 1 or 2)
+        Group("Buffs", filters.Helpful, entry.hostile and 2 or 1)
+    end
+    local direction = AnchorUtil.FlowDirection
+    local edge = (strip.above and "BOTTOM" or "TOP") .. (strip.mirrored and "RIGHT" or "LEFT")
+    container:SetFlowLayoutAnchorPoint(edge)
+    container:SetFlowLayoutGrowthDirection(strip.mirrored and direction.Left or direction.Right, strip.above and direction.Up or direction.Down)
+    container:ClearAllPoints()
+    container:SetPoint(edge, strip, edge, 0, 0)
+    container:SetEnabled(true)
+    container:UpdateAllAuras()
 end
 
-local function Meter(frame, left, top, right, bottom)
+local function ShowAuras(strip, enabled, previewed)
+    strip:SetShown(enabled)
+    if not enabled then return end
+    strip.container:SetShown(not previewed)
+    if previewed then
+        local edge = (strip.above and "BOTTOM" or "TOP") .. (strip.mirrored and "RIGHT" or "LEFT")
+        for index, texture in ipairs({135987, 136243}) do
+            local icon = strip.icons[index] or strip:CreateTexture(nil, "ARTWORK")
+            strip.icons[index] = icon
+            icon:SetSize(auraSize, auraSize)
+            icon:ClearAllPoints()
+            icon:SetPoint(edge, strip, edge, (index - 1) * (strip.mirrored and -22 or 22), 0)
+            icon:SetTexture(texture)
+            icon:Show()
+        end
+    else
+        for _, icon in ipairs(strip.icons) do icon:Hide() end
+    end
+end
+
+local function Meter(frame)
     local shell = CreateFrame("Frame", nil, frame)
-    shell:SetPoint("TOPLEFT", left, top)
-    shell:SetPoint("BOTTOMRIGHT", right, bottom)
-    Dock.Theme.Backdrop(shell, "meter")
-    local meter = CreateFrame("StatusBar", nil, shell)
-    meter:SetPoint("TOPLEFT", 2, -2)
-    meter:SetPoint("BOTTOMRIGHT", -2, 2)
-    meter:SetStatusBarTexture(Dock.Theme.ResourceFill)
+    shell:SetAllPoints(frame)
+    local meter = Dock.Theme.ResourceMeter(shell)
     meter:SetMinMaxValues(0, 1)
     return meter
 end
 
+local function Role(entry)
+    local mode = settings[entry.key .. "Visibility"]
+    if mode == "either" then
+        if preview == "healing" or preview == "offense" then return preview end
+        return Dock.Bars:IsCombatVisible("healing") and "healing" or "offense"
+    end
+    if mode == "offense" or mode == "healing" then return mode end
+end
+
 local function Place(frame, entry)
     local key = entry.key
-    local factor, groupX, groupY = Dock.Layout.SituationalTransform(settings, entry.role)
+    frame.layoutRole = Role(entry)
+    local factor, groupX, groupY = Dock.Layout.SituationalTransform(settings, frame.layoutRole)
     local scale = (settings[key .. "Scale"] or 100) / 100
     frame:SetScale(scale * factor)
     frame:ClearAllPoints()
@@ -88,7 +192,8 @@ local function Place(frame, entry)
 end
 
 local function IsPreviewed(entry)
-    return settings and settings[entry.key] == true and preview == entry.role
+    return settings and preview and settings[entry.key .. "Visibility"] ~= "off"
+        and (preview == entry.key or Frames:Follows(settings, entry, preview))
 end
 
 function Frames:SetDragHighlight(frame, shown)
@@ -191,7 +296,7 @@ function Frames:FinishLayoutDrag()
 end
 
 local function RefreshActionHandle()
-    local holder = preview and Dock:CanEditFloatingOpacity() and Dock.Bars:GetCombatContainer(preview)
+    local holder = (preview == "offense" or preview == "healing") and Dock:CanEditFloatingOpacity() and Dock.Bars:GetCombatContainer(preview)
     if not holder then
         if actionHandle then actionHandle:Hide() end
         if not preview or InCombatLockdown() or (layoutDrag and not layoutDrag.whole) then StopLayoutDrag(false) end
@@ -212,6 +317,7 @@ local function RefreshActionHandle()
             Frames:StartLayoutDrag(self, false)
         end)
         actionHandle:SetScript("OnDragStop", function() Frames:FinishLayoutDrag() end)
+        Dock.Options:BindLayoutClick(actionHandle, "bar")
     end
     if actionHandle.holder ~= holder then
         actionHandle:ClearAllPoints()
@@ -264,7 +370,8 @@ local function Create(entry)
         end
     end)
     frame:SetScript("OnDragStop", function() StopDrag(true) end)
-    frame.health = Meter(frame, 13, 0, 0, 10)
+    Dock.Options:BindLayoutClick(frame, "units", entry.key)
+    frame.health = Meter(frame)
     local reactionColors = FACTION_BAR_COLORS
     local color = reactionColors and reactionColors[entry.hostile and 2 or 5]
     if color then
@@ -274,9 +381,9 @@ local function Create(entry)
     else
         frame.health:SetStatusBarColor(0.21, 0.58, 0.18)
     end
-    frame.power = Meter(frame, 24, -22, 0, 0)
+    frame.power = Meter(frame)
     local portrait = CreateFrame("Frame", nil, frame)
-    portrait:SetPoint("LEFT")
+    frame.portrait = portrait
     portrait:SetSize(32, 32)
     portrait:SetFrameLevel(frame.health:GetFrameLevel() + 1)
     frame.face = portrait:CreateTexture(nil, "ARTWORK")
@@ -289,33 +396,122 @@ local function Create(entry)
     local ring = portrait:CreateTexture(nil, "OVERLAY")
     ring:SetAllPoints()
     Dock.Theme.SetTexture(ring, Dock.Theme.PortraitRing)
-    frame.label = frame.health:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    frame.label:SetPoint("LEFT", 19, 0)
-    frame.label:SetPoint("RIGHT", -5, 0)
-    frame.label:SetJustifyH("LEFT")
-    frame.label:SetWordWrap(false)
+    frame.nameBar = Meter(frame)
+    frame.nameBar:SetValue(1)
+    local function Text(parent)
+        local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        text:SetWordWrap(false)
+        return text
+    end
+    frame.label, frame.heading = Text(frame.health), Text(frame.nameBar)
+    frame.hpText, frame.powerText = Text(frame.health), Text(frame.power)
     frame.auras = CreateFrame("Frame", nil, frame)
-    frame.auras:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 4, -4)
     frame.auras:SetSize(132, 44)
     frame.auras.icons = {}
     frame:Hide()
     return frame
 end
 
-local function Paint(frame, unit, sample)
-    frame.label:SetText(sample or UnitName(unit))
-    SetPortraitTexture(frame.face, sample and "player" or unit)
-    frame.health:SetMinMaxValues(0, sample and 1 or UnitHealthMax(unit))
-    frame.health:SetValue(sample and 0.78 or UnitHealth(unit))
-    local _, token = UnitPowerType(unit)
+local function Orient(frame, entry)
+    local function get(field) return Frames:Read(settings, entry.key, field) end
+    local mirror, face = get("Mirror"), get("Portrait")
+    local side = mirror and "RIGHT" or "LEFT"
+    local align = get("Align")
+    if align == "auto" then align = side end
+    local name, width, height = get("Name"), get("Width"), get("Height")
+    local title = name == "above" and 17 or 0
+    local resource = get("Resource") and (get("ResourceText") == "none" and 10 or 16) or 0
+    local body = height + resource
+    local diameter = face and math.min(40, body) or 0
+    frame:SetSize(width, body + title)
+    frame.portrait:ClearAllPoints()
+    frame.portrait:SetPoint(side, frame, side, 0, -title / 2)
+    frame.portrait:SetShown(face)
+    if face then
+        frame.portrait:SetSize(diameter, diameter)
+        frame.face:SetSize(diameter - 4, diameter - 4)
+    end
+    local function Row(meter, inset, y, h)
+        local shell = meter:GetParent()
+        shell:ClearAllPoints()
+        shell:SetPoint("TOPLEFT", frame, "TOPLEFT", mirror and 0 or inset, -y)
+        shell:SetPoint("TOPRIGHT", frame, "TOPRIGHT", mirror and -inset or 0, -y)
+        shell:SetHeight(math.max(1, h))
+        shell:SetShown(h > 0)
+    end
+    local hpInset, powerInset = math.floor(diameter * 0.41), math.floor(diameter * 0.75)
+    Row(frame.nameBar, 0, 0, title)
+    Row(frame.health, hpInset, title, height)
+    Row(frame.power, powerInset, title + height, resource)
+    local function Fit(text, parent, inset, alignment, left, right)
+        local pad = math.max(5, diameter - inset)
+        text:ClearAllPoints()
+        text:SetPoint("LEFT", parent, "LEFT", (mirror and 5 or pad) + (left or 0), 0)
+        text:SetPoint("RIGHT", parent, "RIGHT", -(mirror and pad or 5) - (right or 0), 0)
+        text:SetJustifyH(alignment)
+    end
+    local split = name == "inside" and get("HealthText") ~= "none"
+    local right = align == "RIGHT"
+    local share = split and math.floor((width - diameter - 6) * (get("HealthText") == "both" and 0.58 or 0.43)) or 0
+    local rest = split and width - diameter - 6 - share or 0
+    Fit(frame.label, frame.health, hpInset, align, right and share or 0, right and 0 or share)
+    Fit(frame.hpText, frame.health, hpInset, split and (right and "LEFT" or "RIGHT") or align,
+        right and 0 or rest, right and rest or 0)
+    Fit(frame.powerText, frame.power, powerInset, align)
+    Fit(frame.heading, frame.nameBar, diameter, align)
+    frame.label:SetShown(name == "inside")
+    frame.heading:SetShown(title > 0)
+    frame.hpText:SetShown(get("HealthText") ~= "none")
+    frame.powerText:SetShown(get("ResourceText") ~= "none")
+    frame.auras.mirrored, frame.auras.above = mirror, get("AuraAbove")
+    frame.auras:ClearAllPoints()
+    frame.auras:SetPoint((frame.auras.above and "BOTTOM" or "TOP") .. side, frame,
+        (frame.auras.above and "TOP" or "BOTTOM") .. side, mirror and -4 or 4, frame.auras.above and 4 or -4)
+end
+
+local function Value(text, mode, current, maximum, unit, sample, power, powerType)
+    if not mode or mode == "none" then return end
+    if mode == "both" then
+        text:SetFormattedText("%d / %d", current, maximum)
+    elseif mode == "current" then
+        text:SetText(current)
+    elseif sample then
+        text:SetText(power and "64%" or "78%")
+    elseif power then
+        text:SetFormattedText("%.0f%%", UnitPowerPercent(unit, powerType, false, CurveConstants.ScaleTo100))
+    else
+        text:SetFormattedText("%.0f%%", UnitHealthPercent(unit, false, CurveConstants.ScaleTo100))
+    end
+end
+
+local function Paint(frame, entry, sample)
+    local unit, key = entry.unit, entry.key
+    local name = sample or UnitName(unit)
+    frame.label:SetText(name)
+    frame.heading:SetText(name)
+    if settings[key .. "Name"] == "above" then
+        local reaction = not sample and entry.hostile and UnitReaction(unit, "player")
+        if not isSecret(reaction) and reaction == 4 then frame.nameBar:SetStatusBarColor(0.46, 0.36, 0.08)
+        elseif entry.hostile then frame.nameBar:SetStatusBarColor(0.46, 0.10, 0.09)
+        else frame.nameBar:SetStatusBarColor(0.08, 0.32, 0.12) end
+    end
+    if settings[key .. "Portrait"] ~= false then SetPortraitTexture(frame.face, sample and "player" or unit) end
+    local hp, maxHP = sample and 780 or UnitHealth(unit), sample and 1000 or UnitHealthMax(unit)
+    frame.health:SetMinMaxValues(0, maxHP)
+    frame.health:SetValue(hp)
+    Value(frame.hpText, settings[key .. "HealthText"], hp, maxHP, unit, sample)
+    if settings[key .. "Resource"] == false then return end
+    local powerType, token = UnitPowerType(unit)
     local color = not isSecret(token) and PowerBarColor and PowerBarColor[token]
     frame.power:SetStatusBarColor(color and color.r or 0.15, color and color.g or 0.40, color and color.b or 0.67)
-    local maximum = sample and 1 or UnitPowerMax(unit)
+    local maximum = sample and 500 or UnitPowerMax(unit)
     local hasPower = isSecret(maximum) or (type(maximum) == "number" and maximum > 0)
     frame.power:SetShown(hasPower)
     if hasPower then
+        local current = sample and 320 or UnitPower(unit)
         frame.power:SetMinMaxValues(0, maximum)
-        frame.power:SetValue(sample and 0.64 or UnitPower(unit))
+        frame.power:SetValue(current)
+        Value(frame.powerText, settings[key .. "ResourceText"], current, maximum, unit, sample, true, powerType)
     end
 end
 
@@ -333,7 +529,7 @@ local function UseNativeTarget(hidden)
     end
 end
 
-function Frames:Refresh(refreshAuras)
+function Frames:Refresh()
     if not settings then return end
     RefreshActionHandle()
     local replaceTarget, keepTarget = false, false
@@ -343,63 +539,82 @@ function Frames:Refresh(refreshAuras)
             local reaction = not entry.reaction or entry.reaction("player", entry.unit)
             local matches = not isSecret(reaction) and reaction
             local exists = UnitExists(entry.unit)
-            local live = settings[entry.key] == true and not isSecret(exists) and exists and matches
-                and Dock.Bars:IsCombatVisible(entry.role)
+            local visibility = settings[entry.key .. "Visibility"]
+            local role = Role(entry)
+            if frame.layoutRole ~= role and not moving then Place(frame, entry) end
+            local standalone = visibility == "always" or visibility == "target"
+                or (visibility == "combat" and InCombatLockdown())
+            local live = not isSecret(exists) and exists and matches
+                and (standalone or (role and Dock.Bars:IsCombatVisible(role)))
             local previewed = IsPreviewed(entry)
             local sample = previewed and not live and entry.label
-            if live or sample then Paint(frame, entry.unit, sample) end
-            local auraMode = settings[entry.key .. "ShowAuras"] == true and (sample or (live and entry.unit))
-            if auraMode and (refreshAuras or frame.auraMode ~= auraMode) then RefreshAuras(frame, entry.unit, sample) end
-            frame.auraMode = auraMode
-            frame.auras:SetShown(not not auraMode)
+            if live or sample then Paint(frame, entry, sample) end
+            local enabled = frame.auras.container and settings[entry.key .. "ShowAuras"] == true and (live or previewed)
+            local mode = enabled and (previewed and "preview" or "live") or false
+            if frame.auraMode ~= mode then
+                ShowAuras(frame.auras, not not enabled, previewed)
+                frame.auraMode = mode
+            end
             frame:EnableMouse(not not previewed)
             frame:SetShown(not not (live or sample))
-            if live and entry.unit == "target" then
+            if live and entry.unit == "target" and (settings[entry.key .. "Opacity"] or 100) > 0 then
                 if settings[entry.key .. "KeepNative"] == true then keepTarget = true
                 else replaceTarget = true end
             end
         end
     end
-    UseNativeTarget(replaceTarget and not keepTarget)
+    UseNativeTarget(settings.nativeTargetMode == "hide" or (settings.nativeTargetMode ~= "keep" and replaceTarget and not keepTarget))
 end
 
 function Frames:Apply(profile)
     StopDrag(false)
     settings = profile
     local wanted = false
-    local wantsAuras = false
     for _, entry in ipairs(self.Entries) do
-        if profile[entry.key] == true then
+        if profile[entry.key .. "Visibility"] ~= "off" then
             local frame = frames[entry.key] or Create(entry)
             frames[entry.key] = frame
             local scale = profile[entry.key .. "Scale"] or 100
             Place(frame, entry)
+            Orient(frame, entry)
+            frame:SetAlpha((profile[entry.key .. "Opacity"] or 100) / 100)
             frame.auras:SetScale((profile[entry.key .. "AuraScale"] or 100) / scale)
-            wantsAuras = wantsAuras or profile[entry.key .. "ShowAuras"] == true
+            ConfigureAuras(frame.auras, entry, profile[entry.key .. "ShowAuras"] == true)
+            frame.auraMode = nil
             wanted = true
+        elseif frames[entry.key] then
+            ConfigureAuras(frames[entry.key].auras, entry, false)
         end
     end
-    if wanted then
+    events:UnregisterAllEvents()
+    if wanted or profile.nativeTargetMode == "hide" then
         events:RegisterEvent("PLAYER_TARGET_CHANGED")
         events:RegisterEvent("PLAYER_ENTERING_WORLD")
+    end
+    if wanted then
         for _, event in ipairs({"UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER",
             "UNIT_NAME_UPDATE", "UNIT_PORTRAIT_UPDATE", "UNIT_FACTION"}) do
             events:RegisterUnitEvent(event, "player", "target")
         end
         events:RegisterEvent("PLAYER_REGEN_DISABLED")
-        if wantsAuras then events:RegisterUnitEvent("UNIT_AURA", "player", "target")
-        else events:UnregisterEvent("UNIT_AURA") end
-    else
-        events:UnregisterAllEvents()
+        events:RegisterEvent("PLAYER_REGEN_ENABLED")
     end
-    self:Refresh(true)
+    self:Refresh()
 end
 
 function Frames:SetPreview(role)
     StopLayoutDrag(false)
     StopDrag(false)
     preview = role
-    self:Refresh(true)
+    self:Refresh()
+end
+
+function Frames:DiagnoseAuras(report)
+    local frame = frames.situationalEnemy
+    if not frame or not frame:IsShown() then return report("Enemy frame hidden.") end
+    if not frame.auraMode then return report("Enemy aura strip disabled.") end
+    local container = frame.auras.container
+    report("Enemy auras: " .. frame.auraMode .. ", native container visible: " .. tostring(container:IsVisible()))
 end
 
 function Frames:Relinquish()
@@ -409,6 +624,7 @@ function Frames:Relinquish()
     events:UnregisterAllEvents()
     for _, frame in pairs(frames) do
         frame.auraMode = nil
+        if frame.auras.container then frame.auras.container:SetEnabled(false) end
         frame:Hide()
     end
     UseNativeTarget(false)
@@ -416,5 +632,5 @@ end
 
 events:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_DISABLED" then StopDrag(false) end
-    Frames:Refresh(event == "UNIT_AURA" or event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_ENTERING_WORLD")
+    Frames:Refresh()
 end)

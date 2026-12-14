@@ -13,6 +13,7 @@ local offense, healing
 local special = "[petbattle][vehicleui][overridebar][possessbar][shapeshift]"
 local centerVisibility = special .. " hide; show"
 local isSecret = issecretvalue or function() return false end
+local activateOnEnemy
 local activeAppearance, routes, combatRoles, floatingDisplay, selector, selectorRule, hoverWatcher
 local stateOpacity, hoverOverrides = {}, {}
 local editingRole, editCleanupPending
@@ -89,6 +90,7 @@ local targets = {
 local function Candidates(target, combat)
     if floatingDisplay == "offense" or floatingDisplay == "healing" then return floatingDisplay end
     if floatingDisplay == "rules" then return offense and "offense" or "healing" end
+    if target.livingEnemy and not combat and not activateOnEnemy then return end
     local assigned = routes and routes[target.route]
     if (assigned == "offense" and offense) or (assigned == "healing" and healing) then return assigned end
     if combat and combatRoles then
@@ -515,6 +517,8 @@ function Bars:Apply(layout, settings)
         ClearSelector()
     end
     offense, healing = rows[offenseNumber], rows[healingNumber]
+    activateOnEnemy = settings.floatingActivation == "enemy"
+        or (settings.floatingActivation ~= "combat" and settings.centerBattleOnEnemy)
     routes, combatRoles = settings.floatingTargets, settings.floatingCombat
     floatingDisplay = settings.floatingDisplay or (split and "targets" or "rules")
     for _, row in ipairs(rows) do

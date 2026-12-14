@@ -12,6 +12,12 @@ local types = {
     WHISPER = "tellTarget", BN_WHISPER = "tellTarget", CHANNEL = "channelTarget",
 }
 
+-- A restricted whisper must stay visible and keep its destination.
+function Destination.InputActive(box)
+    local focused = box:HasFocus()
+    return isSecret(focused) or focused
+end
+
 local function Ordinary(box)
     local frame = active[box]
     return frame and not frame.isTemporary and not box.isGM
@@ -22,7 +28,7 @@ local function ResetPartyBox(box)
     local sticky, current = box:GetStickyType(), box:GetChatType()
     if not isSecret(sticky) and sticky == "PARTY" then box:SetStickyType("SAY") end
     if isSecret(current) or current ~= "PARTY" then return end
-    if box:HasFocus() then
+    if Destination.InputActive(box) then
         -- A draft addressed to the party must never become a public message mid-sentence.
         local text = box:GetText()
         if isSecret(text) or text ~= "" then return end
@@ -80,7 +86,7 @@ local function Remember(box)
     saved = { kind = kind, target = target }
     ForeverDockChatDestination = saved
     for other in pairs(active) do
-        if other ~= box and Ordinary(other) and not other:HasFocus() then Apply(other, saved) end
+        if other ~= box and Ordinary(other) and not Destination.InputActive(other) then Apply(other, saved) end
     end
 end
 
@@ -123,7 +129,7 @@ function Destination:Attach(box, frame)
         end)
         hooked[box] = true
     end
-    if Ordinary(box) and not box:HasFocus() and type(ForeverDockChatDestination) == "table" then
+    if Ordinary(box) and not Destination.InputActive(box) and type(ForeverDockChatDestination) == "table" then
         Apply(box, ForeverDockChatDestination)
     end
 end

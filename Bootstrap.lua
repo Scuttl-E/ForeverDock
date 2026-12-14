@@ -1,5 +1,14 @@
 local _, Dock = ...
 
+-- A table can be inaccessible to addon code even if the reference itself is public.
+local isSecret = issecretvalue or function() return false end
+local isSecretTable = issecrettable or function() return false end
+local canAccessTable = canaccesstable or function() return true end
+
+function Dock.IsReadableTable(value)
+    return not isSecret(value) and type(value) == "table" and not isSecretTable(value) and canAccessTable(value)
+end
+
 function Dock.CopyPreferences(value)
     if type(value) ~= "table" then return value end
     local copy = {}
