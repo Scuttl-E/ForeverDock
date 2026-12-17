@@ -11,7 +11,7 @@ Frames.Entries = {
 local classic = {
     Portrait = true, Mirror = false, Resource = true, Name = "inside", Align = "auto",
     HealthText = "none", ResourceText = "none", Width = 180, Height = 22,
-    Scale = 100, Opacity = 100, AuraScale = 100, ShowAuras = false, AuraAbove = false,
+    Scale = 100, Opacity = 100, AuraScale = 100, ShowBuffs = false, ShowDebuffs = false, AuraAbove = false,
 }
 local presets = {
     classic = {}, compact = { Portrait = false },
@@ -53,6 +53,13 @@ function Frames:Init(profile)
             profile[key .. "Visibility"] = profile[key] == true and entry.role or "off"
         end
         profile[key] = nil
+        local combined = profile[key .. "ShowAuras"]
+        if combined ~= nil then
+            for _, field in ipairs({"ShowBuffs", "ShowDebuffs"}) do
+                if profile[key .. field] == nil then profile[key .. field] = combined == true end
+            end
+            profile[key .. "ShowAuras"] = nil
+        end
     end
 end
 
@@ -105,14 +112,21 @@ local function InitAuraIcon(button)
     button:EnableMouse(false)
 end
 
-local function ConfigureAuras(strip, entry, enabled)
-    local container = strip.container
-    if not enabled then
-        if container then container:SetEnabled(false) end
-        return
+local function ConfigureAuras(strip, entry, buffs, debuffs)
+    -- Reuse one native container per filter combination. Disabled groups
+    -- must not occupy space in the flow layout.
+    local mode = buffs and (debuffs and "both" or "buffs") or (debuffs and "debuffs")
+    strip.containers = strip.containers or {}
+    local container = strip.containers[mode]
+    if strip.container and strip.container ~= container then
+        strip.container:SetEnabled(false)
+        strip.container:Hide()
     end
+    strip.container = container
+    if not mode then return end
     if not container then
         container = CreateFrame("AuraContainer", nil, strip, "CustomAuraContainerTemplate")
+        strip.containers[mode] = container
         strip.container = container
         container:SetSize(1, 1)
         container:SetUnit(entry.unit)
@@ -130,9 +144,12 @@ local function ConfigureAuras(strip, entry, enabled)
                     lineSpacing = 2, groupLineSpacing = 2, layoutIndex = order },
             })
         end
-        Group("Debuffs", AuraUtil.CreateFilterString(filters.Harmful, filters.IncludeNameplateOnly), entry.hostile and 1 or 2)
-        Group("Buffs", filters.Helpful, entry.hostile and 2 or 1)
+        if debuffs then
+            Group("Debuffs", AuraUtil.CreateFilterString(filters.Harmful, filters.IncludeNameplateOnly), buffs and not entry.hostile and 2 or 1)
+        end
+        if buffs then Group("Buffs", filters.Helpful, debuffs and entry.hostile and 2 or 1) end
     end
+    strip.samples = buffs and (debuffs and {135987, 136243} or {135987}) or {136243}
     local direction = AnchorUtil.FlowDirection
     local edge = (strip.above and "BOTTOM" or "TOP") .. (strip.mirrored and "RIGHT" or "LEFT")
     container:SetFlowLayoutAnchorPoint(edge)
@@ -147,9 +164,10 @@ local function ShowAuras(strip, enabled, previewed)
     strip:SetShown(enabled)
     if not enabled then return end
     strip.container:SetShown(not previewed)
+    for _, icon in ipairs(strip.icons) do icon:Hide() end
     if previewed then
         local edge = (strip.above and "BOTTOM" or "TOP") .. (strip.mirrored and "RIGHT" or "LEFT")
-        for index, texture in ipairs({135987, 136243}) do
+        for index, texture in ipairs(strip.samples) do
             local icon = strip.icons[index] or strip:CreateTexture(nil, "ARTWORK")
             strip.icons[index] = icon
             icon:SetSize(auraSize, auraSize)
@@ -158,8 +176,6 @@ local function ShowAuras(strip, enabled, previewed)
             icon:SetTexture(texture)
             icon:Show()
         end
-    else
-        for _, icon in ipairs(strip.icons) do icon:Hide() end
     end
 end
 
@@ -549,7 +565,7 @@ function Frames:Refresh()
             local previewed = IsPreviewed(entry)
             local sample = previewed and not live and entry.label
             if live or sample then Paint(frame, entry, sample) end
-            local enabled = frame.auras.container and settings[entry.key .. "ShowAuras"] == true and (live or previewed)
+            local enabled = frame.auras.container and (live or previewed)
             local mode = enabled and (previewed and "preview" or "live") or false
             if frame.auraMode ~= mode then
                 ShowAuras(frame.auras, not not enabled, previewed)
@@ -579,7 +595,8 @@ function Frames:Apply(profile)
             Orient(frame, entry)
             frame:SetAlpha((profile[entry.key .. "Opacity"] or 100) / 100)
             frame.auras:SetScale((profile[entry.key .. "AuraScale"] or 100) / scale)
-            ConfigureAuras(frame.auras, entry, profile[entry.key .. "ShowAuras"] == true)
+            ConfigureAuras(frame.auras, entry, profile[entry.key .. "ShowBuffs"] == true,
+                profile[entry.key .. "ShowDebuffs"] == true)
             frame.auraMode = nil
             wanted = true
         elseif frames[entry.key] then

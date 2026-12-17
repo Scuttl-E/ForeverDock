@@ -59,27 +59,45 @@ local function RefreshMoney()
     SetValue(moneyCell, ShortGold(copper, gold), ("%sg %02ds %02dc"):format(exactGold, silver, copper % 100), goldColor)
 end
 
-local function FreeBagSlots()
-    local getFreeSlots = C_Container and C_Container.GetContainerNumFreeSlots
-    if not getFreeSlots then return end
-    local backpack = Enum and Enum.BagIndex and Enum.BagIndex.Backpack or 0
+local function GeneralSlots(getFreeSlots, bags)
     local free = 0
-    -- Count the backpack and carried general-purpose bags, excluding specialty bags and banks.
-    for index = backpack, NUM_BAG_SLOTS or 4 do
-        local slots, family = getFreeSlots(index)
-        if not ReadableNumber(slots) or isSecret(family) then return end
-        if family == 0 or family == nil then free = free + slots end
+    for index = bags.Backpack or 0, NUM_BAG_SLOTS or 4 do
+        if index ~= bags.ReagentBag then
+            local slots, family = getFreeSlots(index)
+            if not ReadableNumber(slots) or isSecret(family) then return end
+            if family == 0 or family == nil then free = free + slots end
+        end
     end
     return free
 end
 
 local function RefreshBags()
-    local free = FreeBagSlots()
-    if free then
-        SetValue(bagCell, tostring(free), ("%d general-purpose slots free"):format(free), bagColor)
-    else
-        SetValue(bagCell, "—", "Unavailable", unavailableColor)
+    local bags = Enum and Enum.BagIndex or {}
+    local getFree = C_Container and C_Container.GetContainerNumFreeSlots
+    local general = getFree and GeneralSlots(getFree, bags)
+    local reagents = getFree and bags.ReagentBag and getFree(bags.ReagentBag)
+    if not ReadableNumber(reagents) then reagents = nil end
+    local detail = ("Left · General items: %s\nRight · Reagent bag: %s"):format(
+        general or "Unavailable", reagents or "Unavailable")
+    local value = bagCell.value
+    local function Display(gap)
+        return (general or "—") .. gap .. "|cff988471|||r" .. gap .. "|cff97d8ce" .. (reagents or "—") .. "|r"
     end
+    SetValue(bagCell, Display(" "), detail, bagColor)
+    local available = bagCell:GetWidth() - bagCell.well:GetWidth() - 3
+    if value:GetUnboundedStringWidth() > available then value:SetText(Display("")) end
+    -- At minimum width, give a three-digit count the icon's space before shrinking text.
+    local width = value:GetUnboundedStringWidth()
+    local showIcon = width <= available
+    bagCell.well:SetShown(showIcon)
+    bagCell.icon:SetShown(showIcon)
+    value:ClearAllPoints()
+    if showIcon then
+        value:SetPoint("LEFT", bagCell.well, "RIGHT", 3, 0)
+    else
+        value:SetPoint("CENTER", bagCell, "CENTER")
+    end
+    value:SetScale(math.min(1, bagCell:GetWidth() / math.max(1, width)))
 end
 
 local function StopCooldown()

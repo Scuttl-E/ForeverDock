@@ -167,7 +167,12 @@ local function NotifyDelivery(frame, message, source, unread, wake, event, event
             and eventArgs[11]
         if isSecret(lineID) or type(lineID) ~= "number" or lineID <= 0 then lineID = nil end
         local whisper = not isSecret(event) and (event == "CHAT_MSG_WHISPER" or event == "CHAT_MSG_BN_WHISPER")
-        Dock.CompactChat:Deliver(frame, message, unread, wake, whisper, lineID, r, g, b, source)
+        local body
+        if wake and Dock.IsReadableTable(eventArgs) then
+            local text = eventArgs[1]
+            if not isSecret(text) and type(text) == "string" then body = text end
+        end
+        Dock.CompactChat:Deliver(frame, message, unread, wake, whisper, lineID, r, g, b, source, body)
     end
     if wake then Dock.Chat:OnIncomingMessage(wake, source) end
     return ...

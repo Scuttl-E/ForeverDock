@@ -109,6 +109,17 @@ local function Build()
     root:SetFrameStrata("LOW")
     root:EnableMouse(false)
     Dock.Theme.SetWindowSurface(root, "chat", true)
+    root.copy = Dock.Theme.Button(root)
+    root.copy:SetSize(52, tabHeight)
+    root.copy:SetPoint("TOPRIGHT", root, "TOPRIGHT", -inset, -inset)
+    root.copy:SetText("Copy")
+    root.copy:SetScript("OnClick", function()
+        local lines = {}
+        for _, text in ipairs(feedLines) do
+            if text:IsShown() and text.feedEntry then lines[#lines + 1] = text.feedEntry.text end
+        end
+        Dock.ChatControls:OpenCopy(lines)
+    end)
     local sample = GetFeedLine(1)
     defaultFeedFont = {sample:GetFont()}
 end
@@ -297,7 +308,9 @@ function View:Render(rect, tabs, feed, fontSource, overrideSize, compactRect)
     local width = math.max(1, root:GetWidth() - 2 * inset)
     local compactWidth = feed and CompactTabSpace(compactRect) or width
     local height = root:GetHeight()
-    local tabSpace = LayoutTabs(width, height, tabs, feed ~= nil, compactWidth)
+    local copy = feed and #feed > 0 and Dock.Chat:GetIdleMode() == "expanded" and width >= minTabWidth + 56
+    root.copy:SetShown(not not copy)
+    local tabSpace = LayoutTabs(copy and width - 56 or width, height, tabs, feed ~= nil, compactWidth)
     local showStatus = not feed and height >= tabSpace + statusHeight + 3 * inset
     if showStatus then
         if not status then status = BuildStatus() end
@@ -305,6 +318,10 @@ function View:Render(rect, tabs, feed, fontSource, overrideSize, compactRect)
     end
     if status then status:SetShown(showStatus) end
     LayoutFeed(width, height, feed, fontSource, overrideSize)
+end
+
+function View:CopySource()
+    if root and root.copy:IsVisible() then return root, feedLines end
 end
 
 function View:Hide()

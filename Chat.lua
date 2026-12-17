@@ -759,6 +759,13 @@ function Chat:UpdateCompactChat(x, y, elapsed)
         if compact then BlockCompactInput(state) end
         state.compactInputDirty = nil
     end
+    local owner, lines
+    if compact then
+        owner, lines = Dock.CompactChatView:CopySource()
+    else
+        owner = FCFDock_GetSelectedWindow(state.tabs) or state.tabs.primary
+    end
+    Dock.ChatControls:UpdateCopyHover(owner, lines, x, y)
     return compact, fullFade, retainHover
 end
 
@@ -1455,6 +1462,9 @@ local function PlaceNativeChat(saved, rect)
     if not state.menuHandle then
         state.menuHandle = Menu.ModifyMenu("MENU_CHAT_SHORTCUTS", function(owner, description)
             if owner ~= menu or original ~= saved then return end
+            description:CreateButton("Copy chat", function()
+                Dock.ChatControls:CopyTab(FCFDock_GetSelectedWindow(tabs) or tabs.primary)
+            end)
             description:CreateButton("Jump to Latest", function()
                 local selected = FCFDock_GetSelectedWindow(tabs) or tabs.primary
                 selected:ScrollToBottom()
@@ -1468,7 +1478,10 @@ local function PlaceNativeChat(saved, rect)
     if not state.fontMenuHandle and CHAT_FONT_HEIGHTS and FCF_SetChatWindowFontSize and MenuUtil and MenuUtil.CreateRadio then
         state.fontMenuHandle = Menu.ModifyMenu("MENU_FCF_TAB", function(owner, description)
             local frame = FCF_GetChatFrameByID(owner:GetID())
-            if state.windows[frame] then Dock.ChatFormat:AddFontSizeChoices(frame, description) end
+            if state.windows[frame] then
+                Dock.ChatFormat:AddFontSizeChoices(frame, description)
+                description:CreateButton("Copy chat", function() Dock.ChatControls:CopyTab(frame) end)
+            end
         end)
     end
 
@@ -1608,6 +1621,7 @@ function Chat:Apply(layout)
 end
 
 function Chat:Relinquish()
+    Dock.ChatControls:CloseCopy()
     if not original then return true end
     if InCombatLockdown() then return nil, "Chat can be restored when combat ends." end
     Dock.ChatFormat:SetWindows({})

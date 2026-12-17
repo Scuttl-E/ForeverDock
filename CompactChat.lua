@@ -101,7 +101,7 @@ local function IsReadable(frame)
     return not isSecret(visible) and visible
 end
 
-function Compact:Deliver(frame, message, countUnread, wake, whisper, lineID, r, g, b, source)
+function Compact:Deliver(frame, message, countUnread, wake, whisper, lineID, r, g, b, source, body)
     local tab = full and byFrame[frame]
     if not tab or tab.combat then return end
     local readingTab = mode == "full" and tab.selected and IsReadable(frame)
@@ -131,7 +131,7 @@ function Compact:Deliver(frame, message, countUnread, wake, whisper, lineID, r, 
     local label = whisper and (WHISPER or "Whisper") or tab.label
     dirty = true
     local arrivedAt = GetTime()
-    feed[#feed + 1] = { frame = frame, label = label, text = text, color = { r, g, b },
+    feed[#feed + 1] = { frame = frame, label = label, text = text, body = body, color = { r, g, b },
         source = source, arrivedAt = arrivedAt, deadline = arrivedAt + Dock.Chat:GetNotificationHold(source),
         whisper = whisper, lineID = whisper and lineID or nil }
     if #feed > maxFeedEntries then table.remove(feed, 1) end

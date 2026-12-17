@@ -1,3 +1,12 @@
+## 0.5.0 Beta 15
+
+- **Chat copying** is available in Full and Expanded Chat. Right-click a message to preselect the message without the timestamp, channel, level or sender. Press Ctrl+C to copy.
+- **Web and Discord links** highlight separately, even when they wrap across lines. Right-click a link to select just the URL. New cursor symbols show what you can copy.
+- **Copy chat** opens a read-only window where you can select text or filter to links only. Open it from the Full Chat menu, right-click a chat tab, or use Copy in Expanded Chat.
+- **Loot received and item upgrade alerts** follow your loot roll placement and scale. They stay clear of roll buttons as rolls close. The layout editor now shows a sample receipt alongside the rolls.
+- **Unit frames** have separate Show buffs and Show debuffs switches for the player, enemy and friendly targets. Existing settings carry over to both switches.
+- **Quest Tracker** shows free general bag slots on the left and free reagent bag slots on the right. Hover over the counts for a labelled breakdown.
+
 ## 0.5.0 Beta 14
 
 - **Edit layout** hides the options window while you work. Click a unit frame, action bar, timer or loot roll to open its settings alongside the layout. Drag individual items or move and scale the whole group.

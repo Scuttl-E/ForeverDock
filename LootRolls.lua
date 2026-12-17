@@ -6,6 +6,8 @@ local profile, layout, lastRole, preview, sample
 local watch = CreateFrame("Frame")
 local hooked = {}
 local stack, original, moving
+local receipts, receiptPosition, receiptFloor = {}, nil, nil
+local receiptWidth, receiptHeight = 300, 80
 local isSecret = issecretvalue or function() return false end
 
 local function Number(v)
@@ -136,19 +138,20 @@ local function PlaceStack()
     moving = nil
 end
 
-local function Active()
+local function RollCount()
+    local count = 0
     for index = 1, 4 do
         local frame = _G["GroupLootFrame" .. index]
         if frame and not (frame.IsForbidden and frame:IsForbidden()) then
             local shown = frame:IsShown()
-            if not isSecret(shown) and shown then return true end
+            if not isSecret(shown) and shown then count = count + 1 end
         end
     end
-    return false
+    return count
 end
 
-local function Sync()
-    if not profile or not Active() then
+local function SyncRolls(count)
+    if not profile or count == 0 then
         stack = nil
         Restore()
         Rolls:RefreshPreview()
@@ -169,15 +172,129 @@ local function Sync()
     if not Enabled() or config.place == "native" or not frame or not Writable(frame) then return end
     local points, scale = Dock.ReadNativePoints(frame), frame:GetScale()
     if not points or #points == 0 or not Number(scale) or scale <= 0 then return end
-    stack.x, stack.y = Position(role, config)
+    stack.x, stack.y, stack.width, stack.step = Position(role, config)
     stack.scale = config.scale
     original = { frame = frame, points = points, scale = scale }
     PlaceStack()
 end
 
+local function ReceiptBase(pos, count, unit, live)
+    -- Leave the first roll's click area clear even when the last roll just closed.
+    local top = pos.y + math.max(1, count) * pos.step - 6 * unit
+    if live and count > 0 then
+        local bottom = Dock.Canvas:GetBottom()
+        for i = 1, 4 do
+            local frame = _G["GroupLootFrame" .. i]
+            if frame and Writable(frame) and Number(bottom) then
+                local shown = frame:IsShown()
+                if not isSecret(shown) and shown then
+                    local edge, scale = frame:GetTop(), frame:GetEffectiveScale()
+                    if Number(edge) and Number(scale) then
+                        top = math.max(top, edge * scale / Dock.Canvas:GetEffectiveScale() - bottom)
+                    end
+                end
+            end
+        end
+    end
+    return top + 24 * unit
+end
+
+local function NextReceipt(pos, cursor, w, h, gap)
+    local width, height = Dock.Canvas:GetSize()
+    cursor.widest = math.max(cursor.widest, w)
+    if cursor.y + h > height - 5 then
+        local direction = pos.x + pos.width / 2 > width / 2 and -1 or 1
+        cursor.column = cursor.column + direction * (cursor.widest + gap)
+        cursor.y = math.min(pos.y, height - h - 5)
+    end
+    local x = Clamp(pos.x + cursor.column + (pos.width - w) / 2, width - w)
+    local y = cursor.y
+    cursor.y = y + h + gap
+    return x, y
+end
+
+-- Blizzard reuses these alerts. Replace only their native BOTTOM point and
+-- remember the latest native anchor each time the alert queue reflows.
+local function SyncReceipts(count)
+    local active = {}
+    local function Collect(system)
+        local pool = system and system.alertFramePool
+        if not pool or not pool.EnumerateActive then return end
+        for frame in pool:EnumerateActive() do
+            if Writable(frame) then
+                local shown = frame:IsShown()
+                if not isSecret(shown) and shown then active[#active + 1] = frame end
+            end
+        end
+    end
+    if profile and Enabled() and (not stack or original) then
+        Collect(LootAlertSystem)
+        Collect(LootUpgradeAlertSystem)
+    end
+    if #active == 0 then
+        receiptPosition, receiptFloor = nil, nil
+    elseif stack then
+        if receiptPosition ~= stack then receiptFloor = nil end
+        receiptPosition = stack
+    elseif not receiptPosition then
+        local role = CurrentRole()
+        local config = Config(role)
+        receiptPosition = { scale = config.scale }
+        if config.place ~= "native" then
+            receiptPosition.x, receiptPosition.y, receiptPosition.width, receiptPosition.step = Position(role, config)
+        end
+    end
+    local pos = receiptPosition
+    local used = {}
+    if pos and pos.x then
+        local scaleUnit = pos.scale / 100 * UIParent:GetEffectiveScale() / Dock.Canvas:GetEffectiveScale()
+        -- Avoid dropping an active toast under the mouse as rolls disappear.
+        receiptFloor = math.max(receiptFloor or 0, ReceiptBase(pos, count, scaleUnit, true))
+        local cursor = { y = receiptFloor, column = 0, widest = pos.width }
+        for _, frame in ipairs(active) do
+            local points = Dock.ReadNativePoints(frame)
+            local p = points and #points == 1 and points[1]
+            local w, h = frame:GetSize()
+            local scale, effective = frame:GetScale(), frame:GetEffectiveScale()
+            if p and p[1] == "BOTTOM" and Number(w) and Number(h) and w > 0 and h > 0
+                and Number(scale) and scale > 0 and Number(effective) and effective > 0 then
+                local saved = receipts[frame] or { scale = scale }
+                if p[2] ~= Dock.Canvas then saved.point = p end
+                if saved.point then
+                    receipts[frame], used[frame] = saved, true
+                    local target = saved.scale * pos.scale / 100
+                    local unit = effective / scale * target / Dock.Canvas:GetEffectiveScale()
+                    if frame.queue and frame.queue == LootAlertSystem then
+                        receiptWidth, receiptHeight = w * unit / scaleUnit, h * unit / scaleUnit
+                    end
+                    local x, y = NextReceipt(pos, cursor, w * unit, h * unit, 12 * scaleUnit)
+                    if scale ~= target then frame:SetScale(target) end
+                    frame:SetPoint("BOTTOM", Dock.Canvas, "BOTTOMLEFT", x / unit + w / 2, y / unit)
+                end
+            end
+        end
+    end
+    for frame, saved in pairs(receipts) do
+        if not used[frame] and Writable(frame) then
+            local points = Dock.ReadNativePoints(frame)
+            if points and points[1] and points[1][2] == Dock.Canvas then
+                frame:SetPoint(unpack(saved.point, 1, 5))
+            end
+            frame:SetScale(saved.scale)
+            receipts[frame] = nil
+        end
+    end
+end
+
+local function Sync()
+    local count = RollCount()
+    SyncRolls(count)
+    SyncReceipts(count)
+end
+
 local HookFrames
 local function Queue()
-    if moving or not (profile or original) then return end
+    if moving or not (profile or original or next(receipts)) then return end
     watch:SetScript("OnUpdate", function(self)
         self:SetScript("OnUpdate", nil)
         if profile then HookFrames() end
@@ -186,6 +303,10 @@ local function Queue()
 end
 
 function HookFrames()
+    if AlertFrame and AlertFrame.UpdateAnchors and not hooked[AlertFrame] then
+        hooked[AlertFrame] = true
+        hooksecurefunc(AlertFrame, "UpdateAnchors", Queue)
+    end
     local container = GroupLootContainer
     if container and not hooked[container] and Writable(container) then
         hooked[container] = true
@@ -232,7 +353,8 @@ function Rolls:Relinquish()
     if sample then sample:Hide() end
     watch:UnregisterAllEvents()
     Restore()
-    if original then watch:RegisterEvent("PLAYER_REGEN_ENABLED") end
+    SyncReceipts(0)
+    if original or next(receipts) then watch:RegisterEvent("PLAYER_REGEN_ENABLED") end
 end
 
 function Rolls:Config(role)
@@ -292,6 +414,20 @@ local function CreateSample()
         choices:SetText("Need     Greed     Pass       45 s")
         panel.rows[index] = row
     end
+    local receipt = CreateFrame("Frame", nil, panel)
+    panel.receipt = receipt
+    Dock.Theme.PaintPanel(receipt)
+    local icon = receipt:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(132775)
+    icon:SetSize(36, 36)
+    icon:SetPoint("LEFT", 12, 0)
+    local title = receipt:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("LEFT", 58, 9)
+    title:SetText("Loot received")
+    local item = receipt:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    item:SetPoint("LEFT", 58, -9)
+    item:SetText("Sample item")
+    item:SetTextColor(0.4, 0.75, 1)
     return panel
 end
 
@@ -319,5 +455,11 @@ function Rolls:RefreshPreview()
         row:SetSize(w / scale, step / scale - 6)
         row:SetPoint("BOTTOMLEFT", sample, "BOTTOMLEFT", 0, (index - 1) * step / scale)
     end
+    local pos = { x = x, y = y, width = w, step = step }
+    local cursor = { y = ReceiptBase(pos, #sample.rows, scale, false), column = 0, widest = w }
+    local rx, ry = NextReceipt(pos, cursor, receiptWidth * scale, receiptHeight * scale, 12 * scale)
+    sample.receipt:SetSize(receiptWidth, receiptHeight)
+    sample.receipt:ClearAllPoints()
+    sample.receipt:SetPoint("BOTTOMLEFT", sample, "BOTTOMLEFT", (rx - x) / scale, (ry - y) / scale)
     sample:Show()
 end
