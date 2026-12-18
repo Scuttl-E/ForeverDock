@@ -6,7 +6,7 @@ local stockHolder, hudHolder, button
 local stockFrame, stockParent
 local hudFrames = { "portrait", "health", "mana" }
 
-local function CreateHolders(menu)
+local function CreateHolders()
     stockHolder = CreateFrame("Frame", nil, UIParent, "SecureHandlerStateTemplate")
     stockHolder:EnableMouse(false)
     stockHolder:SetAllPoints(UIParent)
@@ -20,19 +20,19 @@ local function CreateHolders(menu)
     button = CreateFrame("Button", nil, hudHolder, "SecureUnitButtonTemplate")
     button:SetFrameStrata("MEDIUM")
     button:EnableMouse(true)
-    SecureUnitButton_OnLoad(button, "player", menu)
+    -- Keep menu construction in the secure unit action, including marker submenus.
+    SecureUnitButton_OnLoad(button, "player")
+    button:SetAttribute("*type2", "togglemenu")
 end
 
 function Portrait:Apply(rect, layout, keepPlayer)
     if InCombatLockdown() then return end
     local frame = PlayerFrame
-    if not (rect and frame and frame.GetAttribute and frame.SetParent and SecureUnitButton_OnLoad) then return end
+    if not (rect and frame and frame.SetParent and SecureUnitButton_OnLoad) then return end
     if frame.IsForbidden and frame:IsForbidden() then return end
     local parent = frame:GetParent()
     if parent ~= UIParent and parent ~= stockHolder then return end
-    local menu = frame:GetAttribute("menu-function")
-    if type(menu) ~= "function" then return end
-    if not button then CreateHolders(menu) end
+    if not button then CreateHolders() end
 
     Dock.Place(button, rect)
     button:SetHitRectInsets(rect.hitInset, rect.hitInset, 0, 0)

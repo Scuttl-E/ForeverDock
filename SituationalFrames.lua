@@ -28,11 +28,16 @@ Frames.Ranges = { Width = {100, 420}, Height = {16, 54}, Scale = {50, 200}, Opac
 local values = { Name = {inside=true, above=true, hidden=true}, Align = {auto=true, LEFT=true, CENTER=true, RIGHT=true} }
 local numbers = {none=true, percent=true, current=true, both=true}
 values.HealthText, values.ResourceText = numbers, numbers
+values.Anchor = {layout=true, dock=true, fixed=true}
 
 function Frames:Read(profile, key, field)
     local v = profile[key .. field]
     if v ~= nil then return v end
     if field == "X" or field == "Y" then return 0 end
+    if field == "Anchor" then
+        local mode = profile[key .. "Visibility"]
+        return (mode == "offense" or mode == "healing" or mode == "either") and "layout" or "fixed"
+    end
     return classic[field]
 end
 
@@ -203,8 +208,11 @@ local function Place(frame, entry)
     local scale = (settings[key .. "Scale"] or 100) / 100
     frame:SetScale(scale * factor)
     frame:ClearAllPoints()
-    frame:SetPoint("CENTER", Dock.Canvas, "CENTER", entry.offset + (settings[key .. "X"] or 0) + groupX / (scale * factor),
-        -110 + (settings[key .. "Y"] or 0) + groupY / (scale * factor))
+    local anchor, dy = Dock.CombatRows:Attachment(settings, frame.layoutRole, settings[key .. "Anchor"])
+    local w, h = Dock.Canvas:GetSize()
+    frame:SetPoint("CENTER", anchor, "BOTTOMLEFT",
+        entry.offset + (settings[key .. "X"] or 0) + (w / 2 + groupX) / (scale * factor),
+        -110 + (settings[key .. "Y"] or 0) + (h / 2 + groupY + dy) / (scale * factor))
 end
 
 local function IsPreviewed(entry)
@@ -428,6 +436,24 @@ local function Create(entry)
     return frame
 end
 
+local function Heights(get)
+    local title = get("Name") == "above" and 17 or 0
+    local resource = get("Resource") and (get("ResourceText") == "none" and 10 or 16) or 0
+    return title, resource
+end
+
+function Frames:IncludeBounds(profile, role, height, include)
+    local factor, _, dy = Dock.Layout.SituationalTransform(profile, role)
+    for _, entry in ipairs(self.Entries) do
+        local function get(field) return self:Read(profile, entry.key, field) end
+        if self:Follows(profile, entry, role) and get("Anchor") == "layout" then
+            local scale = get("Scale") * factor / 100
+            local title, resource = Heights(get)
+            include(height / 2 + dy + (get("Y") - 110) * scale, (title + resource + get("Height")) * scale)
+        end
+    end
+end
+
 local function Orient(frame, entry)
     local function get(field) return Frames:Read(settings, entry.key, field) end
     local mirror, face = get("Mirror"), get("Portrait")
@@ -435,8 +461,7 @@ local function Orient(frame, entry)
     local align = get("Align")
     if align == "auto" then align = side end
     local name, width, height = get("Name"), get("Width"), get("Height")
-    local title = name == "above" and 17 or 0
-    local resource = get("Resource") and (get("ResourceText") == "none" and 10 or 16) or 0
+    local title, resource = Heights(get)
     local body = height + resource
     local diameter = face and math.min(40, body) or 0
     frame:SetSize(width, body + title)

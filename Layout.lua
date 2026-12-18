@@ -231,7 +231,7 @@ local function AxisOffset(requested, origin, first, last, lower, upper)
     return { minimum = minimum, maximum = maximum, current = max(minimum, min(maximum, current)) }
 end
 
-local function LayoutCombatBar(settings, width, height, bottom, originY, buttonSize, defaultGap, combatShift, travelShift)
+local function LayoutCombatBar(settings, width, height, bottom, originY, buttonSize, defaultGap, initialRise)
     local baseCount, rows, columns = GetCombatShape(settings)
     local extraCount, extensionEdge = GetCombatExtension(settings)
     local xStarts, columnGaps = CombatAxis(columns, buttonSize, defaultGap, settings.combatColumnGaps)
@@ -287,7 +287,7 @@ local function LayoutCombatBar(settings, width, height, bottom, originY, buttonS
     end
 
     local inset = max(2, min(9, floor(width / 200)))
-    local availableWidth, availableHeight = width - 2 * inset, height - inset - bottom - max(0, combatShift)
+    local availableWidth, availableHeight = width - 2 * inset, height - inset - bottom - max(0, initialRise)
     if availableWidth <= 1 or availableHeight <= 1 then return end
 
     -- Keep one unit of room when fitting so whole-unit group offsets can
@@ -298,11 +298,6 @@ local function LayoutCombatBar(settings, width, height, bottom, originY, buttonS
         x = AxisOffset(settings.combatXOffset, originX, minX * fit, maxX * fit, inset, width - inset),
         y = AxisOffset(settings.combatOffset, originY, minY * fit, maxY * fit, bottom, height - inset),
     }
-    local function ShiftFor(delta)
-        if delta == 0 then return 0 end
-        return AxisOffset(settings.combatOffset, originY + delta, minY * fit, maxY * fit,
-            bottom + delta, height - inset).current + delta - groupOffsets.y.current
-    end
     for button, position in ipairs(positions) do
         position.x, position.y = (position.x - minX) * fit, (position.y - minY) * fit
         local offset = offsets[button]
@@ -314,8 +309,6 @@ local function LayoutCombatBar(settings, width, height, bottom, originY, buttonS
     return {
         x = originX + groupOffsets.x.current + minX * fit,
         y = originY + groupOffsets.y.current + minY * fit,
-        combatShift = ShiftFor(combatShift),
-        travelShift = ShiftFor(travelShift),
         width = (maxX - minX) * fit,
         height = (maxY - minY) * fit,
         rows = rows,
@@ -347,7 +340,7 @@ local function TransformSituationalBar(rect, settings, role, width, height)
     if factor == 1 and x == 0 and y == 0 then return end
     rect.x = width / 2 + (rect.x - width / 2) * factor + x
     rect.y = height / 2 + (rect.y - height / 2) * factor + y
-    for _, key in ipairs({ "width", "height", "buttonSize", "gap", "combatShift", "travelShift" }) do
+    for _, key in ipairs({ "width", "height", "buttonSize", "gap" }) do
         rect[key] = rect[key] * factor
     end
     for _, offsets in ipairs({ rect.positions, rect.buttonOffsets }) do
@@ -358,7 +351,7 @@ local function TransformSituationalBar(rect, settings, role, width, height)
     end
 end
 
-local function Compute(width, height, settings)
+local function Compute(width, height, settings, previewRows)
     width, height = floor(width), floor(height)
     settings = settings or {}
 
@@ -433,9 +426,14 @@ local function Compute(width, height, settings)
     local normal = settings.centerRows or "both"
     local battle = settings.combatCenterRows or normal
     if battle == "normal" then battle = normal end
+    if previewRows then
+        normal = previewRows
+        layout.battleCondition = "[combat]"
+    end
     local hasTop = Managed(settings, "topLeft") or Managed(settings, "topRight")
     local hasBottom = Managed(settings, "bottomLeft") or Managed(settings, "bottomRight")
     local function AvailableRows(mode)
+        if mode == "none" then return mode end
         local top, bottom = hasTop and mode ~= "bottom", hasBottom and mode ~= "top"
         return top and (bottom and "both" or "top") or (bottom and "bottom" or "none")
     end
@@ -443,7 +441,7 @@ local function Compute(width, height, settings)
     local actionTop, normalUpperY = RowGeometry(normal)
     local combatTop, combatUpperY = RowGeometry(battle)
     local combatShift = combatTop - actionTop
-    local tuck = settings.immersiveMode and "both" or settings.centerHoverRows
+    local tuck = not previewRows and (settings.immersiveMode and "both" or settings.centerHoverRows)
     local tuckTop = normal ~= "bottom" and (tuck == "top" or tuck == "both")
     local tuckBottom = normal ~= "top" and (tuck == "bottom" or tuck == "both")
     local showTop = (normal == "both" or normal == "top") and not tuckTop
@@ -606,12 +604,28 @@ local function Compute(width, height, settings)
     layout.tooltip.maxHeight = min(tooltipHeight * 1.5, height - tooltipY - padding)
 
     local hudTop = max(layout.portrait.y + portraitHeight, layout.upperDeck.y + layout.upperDeck.height)
+    -- Keep the original grid origin for saved offsets. Dock motion is in canvas
+    -- units, applied after the group transform so scale never magnifies travel.
+    local reference = settings.situationalReference
+    if type(reference) ~= "table" or type(reference.grid) ~= "number" or type(reference.items) ~= "number" then
+        reference = { grid = hudTop, items = hudTop + combatShift }
+        -- Older profiles scaled battle travel with the grid. Preserve that
+        -- first battle position, even for layouts already resized by the user.
+        for _, role in ipairs({ "offense", "healing" }) do
+            reference[role] = combatShift * (SituationalTransform(settings, role) - 1)
+        end
+    end
+    layout.situationalReference = reference
+    layout.dockDelta = hudTop - reference.items
+    local gridDelta = hudTop - reference.grid
+    local initialRise = reference.items - reference.grid
+    hudTop = reference.grid
     if RoleEnabled(settings, "offense") then
         local combatSize = IconSize(GetCombatSize(settings), scale)
         local offense = GetFloatingSource(settings, "offense")
         if layout.bars[offense] then return end
         layout.bars[offense], layout.combatOffsets = LayoutCombatBar(settings, width, height, hudTop + Size(6),
-            hudTop + Size(12), combatSize, gap, combatShift, travelShift)
+            hudTop + Size(12), combatSize, gap, initialRise)
         if not layout.bars[offense] then return end
     end
     if settings.healingBarEnabled then
@@ -626,13 +640,40 @@ local function Compute(width, height, settings)
             originY = originY + offensive.height + gap
         end
         layout.bars[source], layout.healingOffsets = LayoutCombatBar(healing, width, height, hudTop + Size(6),
-            originY, healingSize, gap, combatShift, travelShift)
+            originY, healingSize, gap, initialRise)
         if not layout.bars[source] then return end
     end
 
     for _, role in ipairs({ "offense", "healing" }) do
         if RoleEnabled(settings, role) then
-            TransformSituationalBar(layout.bars[GetFloatingSource(settings, role)], settings, role, width, height)
+            local rect = layout.bars[GetFloatingSource(settings, role)]
+            TransformSituationalBar(rect, settings, role, width, height)
+            rect.y = rect.y + (reference[role] or 0)
+            -- Limit the common translation, never individual saved offsets.
+            local low, high = -rect.y, height - rect.height - rect.y
+            local function include(center, size)
+                local bottom, top = center - size / 2, center + size / 2
+                if bottom >= 0 and top <= height then
+                    low = max(low, initialRise - bottom)
+                    high = min(high, initialRise + height - top)
+                end
+            end
+            if Dock.SituationalFrames then Dock.SituationalFrames:IncludeBounds(settings, role, height, include) end
+            if Dock.TimerVisibility then Dock.TimerVisibility:IncludeBounds(settings, role, height, include) end
+            if low > high then low, high = -rect.y, height - rect.height - rect.y end
+            local function displacement(delta)
+                return max(low, min(delta, high))
+            end
+            local base = displacement(gridDelta)
+            if settings[role .. "FollowDock"] == false then
+                base = displacement(initialRise + (settings[role .. "FixedDelta"] or 0))
+                rect.combatShift, rect.travelShift = 0, 0
+            else
+                rect.combatShift = displacement(gridDelta + combatShift) - base
+                rect.travelShift = displacement(gridDelta + travelShift) - base
+            end
+            rect.followDelta = base - initialRise
+            rect.y = rect.y + base
         end
     end
     return layout

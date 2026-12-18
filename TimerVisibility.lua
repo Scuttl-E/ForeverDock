@@ -111,6 +111,22 @@ local function Stretch(frame, original, key, axis, current, set)
     original[axis] = percent ~= 100 and base or nil
 end
 
+local function Attachment(key)
+    return Dock.CombatRows:Attachment(profile, followers[rules[key]], profile.timerLayouts[key].anchor)
+end
+
+function Timers:GetAnchor(key)
+    local mode = self:HasLayout(key) and profile.timerLayouts[key].anchor
+    return mode or (followers[rules[key]] and "layout" or "fixed")
+end
+
+function Timers:SetAnchor(key, mode)
+    if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) then return end
+    if mode ~= "dock" and mode ~= "fixed" and mode ~= "layout" then return end
+    profile.timerLayouts[key].anchor = mode
+    self:RefreshLayout()
+end
+
 local function Geometry(key, original)
     local saved = profile.timerLayouts[key]
     local role = followers[rules[key]]
@@ -120,6 +136,19 @@ local function Geometry(key, original)
     local y = Number(saved.y) and saved.y or original.y
     local scale = Number(saved.scale) and math.max(50, math.min(200, saved.scale)) or 100
     return w / 2 + (x - w / 2) * factor + dx, h / 2 + (y - h / 2) * factor + dy, scale / 100 * factor
+end
+
+-- Reserve saved timer positions without querying native children or aura data.
+function Timers:IncludeBounds(settings, role, height, include)
+    local factor, _, dy = Dock.Layout.SituationalTransform(settings, role)
+    for key, saved in pairs(settings.timerLayouts or {}) do
+        if known[key] and type(saved) == "table" and Number(saved.y)
+            and followers[(settings.timerVisibility or {})[key]] == role
+            and (saved.anchor or "layout") == "layout" then
+            local size = (iconSizes[key] or 20) * (Number(saved.scale) and saved.scale or 100) / 100
+            include(height / 2 + dy + (saved.y - height / 2) * factor, size * factor)
+        end
+    end
 end
 
 local function Previewing(key)
@@ -442,8 +471,9 @@ local function PlacePreview(preview, x, y, scale)
     preview.body:SetScale(scale)
     preview:SetSize(preview.body:GetWidth() * scale, preview.body:GetHeight() * scale)
     preview:ClearAllPoints()
-    preview:SetPoint("CENTER", Dock.Canvas, "BOTTOMLEFT",
-        x + preview.offsetX * scale, y + preview.offsetY * scale)
+    local anchor, dy = Attachment(preview.key)
+    preview:SetPoint("CENTER", anchor, "BOTTOMLEFT",
+        x + preview.offsetX * scale, y + dy + preview.offsetY * scale)
 end
 
 local function Pointer()
@@ -643,6 +673,8 @@ function Timers:RefreshLayout()
                     Stretch(frame, original, key, "height", height, frame.SetHeight)
                 end
                 local x, y, factor = Geometry(key, original)
+                local anchor, dy = Attachment(key)
+                y = y + dy
                 local targetScale = original.scale * factor
                 local currentScale = frame:GetScale()
                 if Number(currentScale) and currentScale ~= targetScale then
@@ -652,13 +684,13 @@ function Timers:RefreshLayout()
                 local ratio = CanvasRatio(frame)
                 local current = Dock.ReadNativePoints(frame)
                 local point = current and current[1]
-                if ratio and current and (not point or #current ~= 1 or point[1] ~= "CENTER" or point[2] ~= Dock.Canvas
+                if ratio and current and (not point or #current ~= 1 or point[1] ~= "CENTER" or point[2] ~= anchor
                     or point[3] ~= "BOTTOMLEFT" or math.abs(point[4] - x / ratio) > 0.01
                     or math.abs(point[5] - y / ratio) > 0.01) then
                     local clear = frame.ClearAllPointsBase or frame.ClearAllPoints
                     local place = frame.SetPointBase or frame.SetPoint
                     clear(frame)
-                    place(frame, "CENTER", Dock.Canvas, "BOTTOMLEFT", x / ratio, y / ratio)
+                    place(frame, "CENTER", anchor, "BOTTOMLEFT", x / ratio, y / ratio)
                 end
             end
         else

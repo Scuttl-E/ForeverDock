@@ -78,7 +78,30 @@ local function OffsetAnchor(index, shift, travel)
     return anchor
 end
 
+local currentLayout
+-- Only the existing secure row driver moves these anchors during combat.
+function CombatRows:Attachment(settings, role, mode)
+    local layout = currentLayout
+    if not layout or mode == "fixed" then return Dock.Canvas, 0 end
+    if mode ~= "dock" then
+        if not role then return Dock.Canvas, 0 end
+        if settings[role .. "FollowDock"] == false then return Dock.Canvas, settings[role .. "FixedDelta"] or 0 end
+        local rect = layout.bars[Dock.Layout.GetFloatingSource(settings, role)]
+        if rect and rect.followDelta then return rect.rowAnchor or Dock.Canvas, rect.followDelta end
+    end
+    return layout.upperDeck.rowAnchor or Dock.Canvas, layout.dockDelta
+end
+
+function CombatRows:CurrentDelta(settings, role)
+    local _, base = self:Attachment(settings, role)
+    if not currentLayout or settings[role .. "FollowDock"] == false then return base end
+    local rect = currentLayout.bars[Dock.Layout.GetFloatingSource(settings, role)]
+    local source = rect and rect.followDelta and rect or currentLayout.upperDeck
+    return base + self:GetOffsets(source, self:GetState())
+end
+
 function CombatRows:Relinquish()
+    currentLayout = nil
     ResetTravelMotion()
     battleCondition, revealStrip = nil, nil
     if registered then
@@ -90,10 +113,12 @@ function CombatRows:Relinquish()
 end
 
 function CombatRows:Prepare(layout, settings)
-    if layout.actions.travelGrowth == 0 and (settings.combatCenterRows == "normal" or settings.combatCenterRows == settings.centerRows) then
+    if layout.actions.travelGrowth == 0 and layout.actions.combatGrowth == 0 and layout.upperRowShift == 0 then
         self:Relinquish()
+        currentLayout = layout
         return
     end
+    currentLayout = layout
     local shift = layout.actions.combatGrowth
     local shoulder = OffsetAnchor(1, shift, layout.actions.travelGrowth)
     layout.actions.trayTopAnchor = shoulder

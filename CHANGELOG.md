@@ -1,3 +1,13 @@
+## 0.5.0 Beta 16
+
+- **Adaptive situational layouts** keep action bars, linked unit frames, cooldowns and swing timers together as the centre dock changes height in battle, on hover or in Immersive Mode.
+- **Follow dock** is on by default for Offensive and Support. Turn it off separately for either layout to keep it at its current height.
+- **Vertical position** lets each player, enemy or friendly frame and each managed timer follow its layout, follow the centre dock directly or stay fixed on screen.
+- **Edit layout** now previews the centre dock in four states (Current, One row, Two rows and Tucked). Trying a different state leaves your saved dock visibility settings unchanged.
+- **Existing layouts** retain their battle positioning. Resizing a layout no longer multiplies the distance it moves when the dock changes height. Linked elements move together near screen edges where space allows.
+- **Combat transitions** use secure anchors to move managed timers with the dock while WoW continues to handle live cooldowns and swing timing.
+- **Player and pet portraits** now open WoW’s native right-click menus directly, addressing a Lua warning when hovering over Target Marker.
+
 ## 0.5.0 Beta 15
 
 - **Chat copying** is available in Full and Expanded Chat. Right-click a message to preselect the message without the timestamp, channel, level or sender. Press Ctrl+C to copy.

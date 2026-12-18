@@ -326,7 +326,7 @@ local function ComputeLayout(profile)
     if issue and profile.healingBarEnabled then
         profile.healingBar = CapCombatExtension(profile.healingBar)
     end
-    local layout = Dock.Layout.Compute(Dock.Canvas:GetWidth(), Dock.Canvas:GetHeight(), profile)
+    local layout = Dock.Layout.Compute(Dock.Canvas:GetWidth(), Dock.Canvas:GetHeight(), profile, Dock.Options.dockPreview)
     if layout and storage then
         layout.storageBar = storage
         layout.storageExpanded = UsesExpandedStorage(profile)
@@ -454,6 +454,7 @@ local function Apply(requireCompleteLayout)
             ForeverDockProfiles.expandedStorage = ForeverDockProfiles.expandedStorage or {}
             ForeverDockProfiles.expandedStorage[layout.storageBar] = true
         end
+        settings.situationalReference = layout.situationalReference
         currentLayout, applied, lastError = layout, true, nil
     end)
     if not ok then
@@ -764,9 +765,23 @@ function Dock:SetHideMacroNames(hidden)
     return ApplySettings(settings, { hideMacroNames = hidden })
 end
 
+function Dock:SetDockPreview(mode)
+    if mode and (not self.Options.layoutPreview or not CanAdjust()
+        or (mode ~= "top" and mode ~= "both" and mode ~= "none")) then return false end
+    if self.Options.dockPreview == mode then return true end
+    self.Options.dockPreview = mode
+    -- Apply queues restoration when combat closes the editor.
+    return Apply()
+end
+
 function Dock:SetSituationalGroup(role, field, value, vertical)
     if not CanAdjust() or (role ~= "offense" and role ~= "healing") then return false end
     local factor, x, y = Dock.Layout.SituationalTransform(settings, role)
+    if field == "follow" and type(value) == "boolean" then
+        local changes = { [role .. "FollowDock"] = value }
+        if not value then changes[role .. "FixedDelta"] = self.CombatRows:CurrentDelta(settings, role) end
+        return ApplySettings(settings, changes)
+    end
     if field == "scale" then factor = BoundedInteger(value, factor * 100, 50, 150) / 100
     elseif field == "position" then
         x, y = BoundedInteger(value, x, -2000, 2000), BoundedInteger(vertical, y, -2000, 2000)

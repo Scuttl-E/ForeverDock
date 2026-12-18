@@ -439,6 +439,7 @@ function Options.SetLayoutPreview(role)
     if role and not Dock:CanEditFloatingOpacity() then return false end
     Options.framePreview = nil
     Options.layoutPreview = role
+    if not role and Options.dockPreview then Dock:SetDockPreview(nil) end
     Dock.Bars:SetEditingRole(role and Dock.Bars:GetCombatContainer(role) and role or nil)
     Dock.TimerVisibility:SetLayoutPreview(role)
     Dock.SituationalFrames:SetPreview(role)
@@ -1544,6 +1545,9 @@ local function BuildObjectivePage(page)
     return 351 + controls:GetHeight() + 8
 end
 
+layoutEditor.anchors = {"layout", "dock", "fixed"}
+layoutEditor.anchorNames = {layout="Follow layout", dock="Follow centre dock", fixed="Fixed on screen"}
+
 local function BuildTimerControls(page)
     layoutEditor.timers = page
     local timers = Dock.TimerVisibility
@@ -1600,6 +1604,17 @@ local function BuildTimerControls(page)
         Options:Refresh(settings)
     end)
     y = y + 32
+    Label(page, "Vertical position", 14, y, 174)
+    local anchor = CreateFrame("DropdownButton", nil, page, "WowStyle1DropdownTemplate")
+    Place(anchor, page, 195, y, 227, 22)
+    anchor:SetupMenu(function(_, menu)
+        for _, mode in ipairs(layoutEditor.anchors) do
+            menu:CreateRadio(layoutEditor.anchorNames[mode], function(v) return timers:GetAnchor(selected) == v end,
+                function(v) timers:SetAnchor(selected, v) end, mode)
+        end
+    end)
+    timerDropdowns[#timerDropdowns + 1] = anchor
+    y = y + 33
     Label(page, "Display size", 14, y, 174)
     local scale = UI.Counter(page, 195, y - 3, 115, function(step)
         timers:SetScale(selected, timers:GetScale(selected) + step)
@@ -1693,6 +1708,7 @@ local function BuildTimerControls(page)
             or "Reset position returns this display to its WoW anchor within the layout.")
         Dock.Theme.SetSwitch(placement, enabled)
         placement:SetEnabled(editable)
+        anchor:SetEnabled(editable and enabled)
         visibility:SetEnabled(editable)
         preview:SetEnabled(editable and enabled)
         preview.selection:SetShown(not not timers:GetSelectedPreview())
@@ -2283,6 +2299,7 @@ function Options.BuildSituationalFrameSection(parent, role)
         Next()
     end
     Block("Frame elements", true)
+    Menu("Vertical position", "Anchor", layoutEditor.anchors, layoutEditor.anchorNames)
     Toggle("Show portrait", "Portrait")
     Toggle("Mirror frame (portrait right)", "Mirror")
     Toggle("Show mana or resource", "Resource")
@@ -2554,6 +2571,10 @@ local function BuildCombatPage(page, groups)
     layoutEditor.reset = UI.quiet(floatingEditor, "Reset group position", 14, 5, 128, function()
         Dock:SetSituationalGroup(editedBar, "position", 0, 0)
     end)
+    Label(floatingEditor, "Follow dock", 147, 8, 76)
+    layoutEditor.follow = Switch(floatingEditor, 222, 4, function()
+        Dock:SetSituationalGroup(editedBar, "follow", settings[editedBar .. "FollowDock"] == false)
+    end)
     combatGrid.editToggle = UI.primary(floatingEditor, "Edit layout", 284, 5, 138, function()
         if Options.SetLayoutPreview(editedBar) then Options:Refresh(settings) end
     end)
@@ -2561,7 +2582,7 @@ local function BuildCombatPage(page, groups)
     layoutEditor.toolbar = toolbar
     toolbar:Hide()
     toolbar:SetFrameStrata("DIALOG")
-    toolbar:SetSize(492, 60)
+    toolbar:SetSize(492, 88)
     toolbar:SetPoint("TOP", Dock.Canvas, "TOP", 0, -55)
     toolbar:SetMovable(true)
     toolbar:SetClampedToScreen(true)
@@ -2573,6 +2594,16 @@ local function BuildCombatPage(page, groups)
     Dock.Theme.PaintPanel(toolbar)
     toolbar.title = Label(toolbar, "", 12, 13, 113, "GameFontNormal")
     Label(toolbar, "Click an item for settings. Drag to move it. Changes save as you edit.", 12, 36, 468)
+    Label(toolbar, "Preview centre dock", 12, 60, 172)
+    toolbar.rows = CreateFrame("DropdownButton", nil, toolbar, "WowStyle1DropdownTemplate")
+    Place(toolbar.rows, toolbar, 186, 56, 294, 22)
+    toolbar.rows:SetupMenu(function(_, menu)
+        local names = {current="Current", top="One row", both="Two rows", none="Tucked"}
+        for _, mode in ipairs({"current","top","both","none"}) do
+            menu:CreateRadio(names[mode], function(v) return (Options.dockPreview or "current") == v end,
+                function(v) Dock:SetDockPreview(v ~= "current" and v or nil) end, mode)
+        end
+    end)
     UI.primary(toolbar, "Done", 405, 8, 76, function()
         Options.SetLayoutPreview(nil)
         Options:Refresh(settings)
@@ -3344,6 +3375,9 @@ local function RefreshFloatingPage()
     local factor = Dock.Layout.SituationalTransform(settings, editedBar)
     local size, editable = math.floor(factor * 100 + 0.5), Dock:CanEditFloatingOpacity()
     layoutEditor.reset:SetEnabled(editable)
+    layoutEditor.follow:SetEnabled(editable)
+    Dock.Theme.SetSwitch(layoutEditor.follow, settings[editedBar .. "FollowDock"] ~= false)
+    if editing then layoutEditor.toolbar.rows:Update() end
     UI.SetCounter(layoutEditor.scale, size, 50, 150, 5, "%", editable)
     if editing then UI.SetCounter(layoutEditor.toolbar.scale, size, 50, 150, 5, "%", editable) end
     appearanceRows.combat.label:SetText("Opacity when shown")
