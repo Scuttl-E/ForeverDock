@@ -54,6 +54,154 @@ function Map:IsOverHiddenTerrain(x, y)
     return false
 end
 
+
+-- Player heading is independent of minimap rotation and party location data.
+local Compass = {}
+Dock.Heading = Compass
+local dial, needle, editing, dragging, lastAngle
+local media = "Interface\\AddOns\\ForeverDock\\Media\\"
+
+local function Number(v)
+    return not isSecret(v) and type(v) == "number" and math.abs(v) < math.huge
+end
+
+local function StopDrag()
+    if not dragging then return end
+    dial:StopMovingOrSizing()
+    local x, y = dial:GetCenter()
+    if Number(x) and Number(y) then
+        dragging.profile[dragging.key] = { x = x / Dock.Canvas:GetWidth(), y = y / Dock.Canvas:GetHeight() }
+    end
+    dragging = nil
+    dial.x = nil
+end
+
+local function CreateDial()
+    dial = CreateFrame("Frame", nil, Dock.Canvas)
+    dial:SetFrameStrata("HIGH")
+    dial:SetMovable(true)
+    dial:SetClampedToScreen(true)
+    dial:EnableMouse(false)
+    dial:RegisterForDrag("LeftButton")
+    dial:SetScript("OnDragStart", function()
+        if editing and Dock:CanEditFloatingOpacity() then
+            dragging = editing
+            dial:StartMoving()
+        end
+    end)
+    dial:SetScript("OnDragStop", StopDrag)
+    dial:SetScript("OnHide", StopDrag)
+    local face = dial:CreateTexture(nil, "BACKGROUND")
+    face:SetAllPoints()
+    face:SetTexture(media .. "FacingDial.tga")
+    local rim = dial:CreateTexture(nil, "BORDER")
+    rim:SetAllPoints()
+    Dock.Theme.SetTexture(rim, Dock.Theme.PortraitRing)
+    needle = dial:CreateTexture(nil, "ARTWORK")
+    needle:SetAllPoints()
+    needle:SetTexture(media .. "FacingNeedle.tga")
+end
+
+function Compass:Edit(profile, key)
+    StopDrag()
+    editing = key and {profile=profile, key=key} or nil
+    if dial then dial:EnableMouse(editing ~= nil) end
+end
+
+function Compass:Editing(key)
+    return editing and editing.key == key
+end
+
+function Compass:Hide()
+    self:Edit()
+    if dial then dial:Hide() end
+end
+
+function Compass:ImmersiveDisplay(profile)
+    -- Existing minimap users only get a second display if explicitly selected.
+    if profile.immersiveKeepMinimap then
+        return profile.headingImmersive == true and "both" or "map"
+    end
+    return profile.headingImmersive == false and "none" or "compass"
+end
+
+function Compass:Update(profile, immersive, x, y, elapsed)
+    if editing and (editing.profile ~= profile or InCombatLockdown()) then self:Edit() end
+    local display = self:ImmersiveDisplay(profile)
+    local enabled = immersive and (display == "compass" or display == "both")
+        or not immersive and profile.headingNormal == true
+    if not enabled and not editing then
+        if dial and dial:IsShown() then dial:Hide() end
+        return
+    end
+    local key = editing and editing.key or (immersive and "headingImmersivePos" or "headingNormalPos")
+    local size = profile.headingSize or 84
+    local pos = profile[key]
+    local w, h = Dock.Canvas:GetSize()
+    local cx, cy = w - 100, h - 110
+    local custom = type(pos) == "table" and Number(pos.x) and Number(pos.y)
+    if custom then cx, cy = w * pos.x, h * pos.y end
+    if Minimap and Minimap.GetRect and (not custom or profile.headingHideOnHover ~= false) then
+        local left, bottom, width, height = Minimap:GetRect()
+        if not Number(left) and immersiveHidden[Minimap] then
+            left, bottom, width, height = unpack(immersiveHidden[Minimap])
+        end
+        local scale = Minimap:GetEffectiveScale()
+        if Number(left) and Number(bottom) and Number(width) and Number(height) and Number(scale) and width > 0 and height > 0 then
+            scale = scale / Dock.Canvas:GetEffectiveScale()
+            if not editing and profile.headingHideOnHover ~= false and x >= left * scale and x < (left + width) * scale
+                and y >= bottom * scale and y < (bottom + height) * scale then
+                if dial and dial:IsShown() then dial:Hide() end
+                return
+            end
+            if not custom then
+                cx, cy = (left + width / 2) * scale, (bottom + height / 2) * scale
+                if key == "headingNormalPos" or profile.immersiveKeepMinimap then
+                    local gap = 12 + size / 2
+                    if left * scale >= size + 12 then
+                        cx = left * scale - gap
+                    elseif (left + width) * scale + size + 12 <= w then
+                        cx = (left + width) * scale + gap
+                    else
+                        cy = bottom * scale >= size + 12 and bottom * scale - gap or (bottom + height) * scale + gap
+                    end
+                end
+            end
+        end
+    end
+    if not dial then CreateDial(); dial:EnableMouse(editing ~= nil) end
+    local opacity = profile.headingOpacity or 100
+    if editing then opacity = math.max(35, opacity) end
+    if dial.opacity ~= opacity then
+        dial:SetAlpha(opacity / 100)
+        dial.opacity = opacity
+    end
+    if not dragging then
+        if dial.size ~= size then dial:SetSize(size, size); dial.size = size end
+        if cx ~= dial.x or cy ~= dial.y then
+            dial:ClearAllPoints()
+            dial:SetPoint("CENTER", Dock.Canvas, "BOTTOMLEFT", cx, cy)
+            dial.x, dial.y = cx, cy
+        end
+    end
+    dial.elapsed = (dial.elapsed or 0) + (elapsed or 0)
+    if dial.elapsed < 1/30 and dial:IsShown() and lastAngle then return end
+    dial.elapsed = 0
+    local ok, angle = pcall(GetPlayerFacing)
+    if not ok or not Number(angle) then
+        lastAngle = nil
+        needle:Hide()
+        dial:SetShown(editing ~= nil)
+        return
+    end
+    if lastAngle ~= angle then
+        needle:SetRotation(angle)
+        needle:Show()
+        lastAngle = angle
+    end
+    if not dial:IsShown() then dial:Show() end
+end
+
 local function QueueLayout()
     if not active or queued then return end
     queued = true

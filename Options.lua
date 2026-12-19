@@ -760,7 +760,6 @@ local function BuildImmersivePage(page)
         { "immersivePauseInCombat", "Pause Immersive Mode in combat", true,
             "Use your usual combat layout, then resume Immersive Mode when combat ends." },
         { "immersiveWakeChat", "Show incoming messages in Chat Feed", true },
-        { "immersiveKeepMinimap", "Keep minimap visible", false },
         { "immersiveHideBuffs", "Hide player buffs until hover", false },
         { "immersiveHideDebuffs", "Hide player debuffs until hover", false },
     }) do
@@ -782,7 +781,80 @@ local function BuildImmersivePage(page)
     end
     local detail = Label(page, "Chat Feed uses your existing message filters and wake timers while chat is hidden.", 14, y + 4, 408)
     detail:SetHeight(34)
+    y = y + 48
+    Divider(page, y)
+    Label(page, "Minimap and player compass", 14, y + 10, 408, "GameFontNormal")
+    Label(page, "The gold needle points where you face. Choose Move, drag the dial, then choose Done. Reset restores automatic placement.", 14, y + 34, 408):SetHeight(38)
+    y = y + 79
+    local compass = Dock.Heading
+    Label(page, "Immersive display", 14, y + 2, 160)
+    local display = CreateFrame("DropdownButton", nil, page, "WowStyle1DropdownTemplate")
+    Place(display, page, 176, y, 246, 22)
+    display:SetupMenu(function(_, menu)
+        local names = {compass="Compass only", map="Minimap only", both="Minimap and compass", none="Neither"}
+        for _, mode in ipairs({"compass", "map", "both", "none"}) do
+            menu:CreateRadio(names[mode], function(v) return compass:ImmersiveDisplay(settings) == v end,
+                function(v)
+                    if not Dock:CanEditFloatingOpacity() then return end
+                    compass:Edit()
+                    settings.immersiveKeepMinimap = v == "map" or v == "both"
+                    settings.headingImmersive = v == "compass" or v == "both"
+                    refreshImmersive()
+                end, mode)
+        end
+    end)
+    y = y + 34
+    local function Toggle(label, field, default)
+        local function enabled() return settings[field] == true or (settings[field] == nil and default) end
+        Label(page, label, 14, y + 2, 160)
+        local toggle = Switch(page, 176, y, function()
+            settings[field] = not enabled()
+            refreshImmersive()
+        end)
+        switches[#switches+1] = function() Dock.Theme.SetSwitch(toggle, enabled()) end
+    end
+    local function Position(field)
+        local key = field .. "Pos"
+        local move = UI.link(page, "Move", 247, y, 80, function()
+            if compass:Editing(key) then compass:Edit()
+            elseif Dock:CanEditFloatingOpacity() then compass:Edit(settings, key) end
+            refreshImmersive()
+        end)
+        local reset = UI.quiet(page, "Reset", 335, y, 87, function()
+            compass:Edit()
+            settings[key] = nil
+            refreshImmersive()
+        end)
+        switches[#switches+1] = function()
+            move:SetText(compass:Editing(key) and "Done" or "Move")
+            move:SetEnabled(Dock:CanEditFloatingOpacity())
+            reset:SetEnabled(Dock:CanEditFloatingOpacity())
+        end
+        y = y + 34
+    end
+    Label(page, "Immersive compass position", 14, y + 2, 224)
+    Position("headingImmersive")
+    Toggle("Normal mode", "headingNormal", false)
+    Position("headingNormal")
+    Toggle("Hide on minimap hover", "headingHideOnHover", true)
+    y = y + 34
+    Label(page, "Compass size", 14, y + 2, 160)
+    local size = UI.Counter(page, 176, y, 120, function(step)
+        settings.headingSize = math.max(56, math.min(180, (settings.headingSize or 84) + step))
+        refreshImmersive()
+    end)
+    y = y + 34
+    Label(page, "Compass opacity", 14, y + 2, 160)
+    local opacity = UI.Counter(page, 176, y, 120, function(step)
+        settings.headingOpacity = math.max(0, math.min(100, (settings.headingOpacity or 100) + step))
+        refreshImmersive()
+    end)
+    page:HookScript("OnHide", function() compass:Edit() end)
     refreshImmersive = function()
+        display:Update()
+        display:SetEnabled(Dock:CanEditFloatingOpacity())
+        UI.SetCounter(opacity, settings.headingOpacity or 100, 0, 100, 5, "%")
+        UI.SetCounter(size, settings.headingSize or 84, 56, 180, 5, "")
         for _, update in ipairs(switches) do update() end
     end
     return y + 44
@@ -3239,6 +3311,7 @@ local function Build()
     panel:RegisterEvent("PLAYER_REGEN_DISABLED")
     panel:SetScript("OnEvent", function(self, event)
         if event == "PLAYER_REGEN_DISABLED" then
+            Dock.Heading:Edit()
             Options.SetLayoutPreview(nil)
             Dock.TimerVisibility:SetSelectedPreview(nil)
         end

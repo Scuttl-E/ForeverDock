@@ -568,6 +568,7 @@ local function Update(elapsed)
         if absolute and not compactChat and Dock.CompactChat then Dock.CompactChat:ReadVisibleTab() end
     end
     if Dock.Minimap then Dock.Minimap:SetImmersiveHidden(hideMinimap) end
+    Dock.Heading:Update(currentSettings, immersive, x, y, elapsed)
 end
 
 function Appearance:Apply()
@@ -603,6 +604,7 @@ function Appearance:Apply()
 end
 
 function Appearance:Relinquish()
+    Dock.Heading:Hide()
     transition = nil
     if watcher then watcher:Hide() end
     if Dock.Minimap then Dock.Minimap:SetImmersiveHidden(false) end

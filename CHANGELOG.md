@@ -1,3 +1,10 @@
+## 0.5.0 Beta 17
+
+- **Player compass** adds a themed dial with a gold needle that shows which way you are facing. It is click-through during play.
+- **Immersive display** lets you choose Compass only, Minimap only, both or neither. New setups default to Compass only. If you previously kept the minimap visible, it stays visible on its own unless you choose both.
+- **Compass placement** starts over the hidden minimap or beside a visible map. Enable the compass in normal mode separately and drag it to a different position in each mode.
+- **Compass controls** let you adjust size and opacity, reset placement and choose whether the compass hides while you hover over the minimap.
+
 ## 0.5.0 Beta 16
 
 - **Adaptive situational layouts** keep action bars, linked unit frames, cooldowns and swing timers together as the centre dock changes height in battle, on hover or in Immersive Mode.
