@@ -81,7 +81,7 @@ local function placeName(bar,p,hasIcon)
     local left = 3 + (hasIcon and p.row or 0)
     bar.rank:ClearAllPoints()
     bar.rank:SetPoint("LEFT",bar,"LEFT",left,0)
-    if p.rank then left = left + bar.rank:GetWidth()+2 end
+    if p.rank then left = left + bar.rankWidth + 2 end
     bar.nameText:ClearAllPoints()
     bar.nameText:SetPoint("LEFT",bar,"LEFT",left,0)
     bar.nameText:SetWidth(math.max(1,bar.nameEnd-left)*p.nameWidth/100)
@@ -96,6 +96,7 @@ local function layoutRow(bar, p, i)
     bar.rank:SetShown(p.rank)
     bar.rank:SetFont(STANDARD_TEXT_FONT,p.names,"")
     bar.rank:SetJustifyH("LEFT")
+    bar.rankWidth = rankWidth
     bar.rank:SetWidth(rankWidth)
     local left = 3 + (p.rank and rankWidth+2 or 0) + (p.icons and p.row or 0)
     bar.icon:ClearAllPoints()
@@ -127,8 +128,10 @@ local function layoutRow(bar, p, i)
         text:SetPoint("RIGHT",bar,"RIGHT",-right,0)
         text:SetJustifyH("RIGHT")
         text:SetFont(STANDARD_TEXT_FONT,size,"")
-        text:SetWidth(math.floor(width*scale))
-        right = right + text:GetWidth() + (padding or gap)
+        -- A label holding combat data can return a secret width even after SetWidth.
+        local columnWidth = math.floor(width*scale)
+        text:SetWidth(columnWidth)
+        right = right + columnWidth + (padding or gap)
     end
     column(bar.percentText,not not p.percent,widthsForSize.percent)
     bar.percentSize, bar.fullPercent = size, false
@@ -183,7 +186,16 @@ local function drawRow(bar, p, s, source, index)
             bar.rateText:SetText("—")
         end
     end
-    if secret(amount) or type(amount) ~= "number" then
+    if secret(amount) and p.short then
+        -- WoW can abbreviate a restricted number. Its result may also be
+        -- restricted, so pass it directly to the label without inspecting it.
+        local abbreviate = AbbreviateNumbers or AbbreviateLargeNumbers
+        local ok, text = pcall(abbreviate, amount)
+        if not ok and AbbreviateLargeNumbers and abbreviate ~= AbbreviateLargeNumbers then
+            ok, text = pcall(AbbreviateLargeNumbers, amount)
+        end
+        if ok then bar.valueText:SetText(text) else bar.valueText:SetText("—") end
+    elseif secret(amount) or type(amount) ~= "number" then
         bar.valueText:SetText(amount)
     else
         bar.valueText:SetText((p.short or amount >= 9999999.5) and formatAmount(amount) or ("%.0f"):format(amount))

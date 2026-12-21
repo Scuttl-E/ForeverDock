@@ -1,3 +1,9 @@
+## 0.5.0 Beta 19
+
+- **Damage meter** fixes a Lua error when switching between Damage Done, Damage Taken and other views while WoW restricts combat data. Column spacing stays the same.
+- **Short values** now uses WoW’s formatter for restricted combat totals so long numbers fit the meter. The editor also explains why percentages may be hidden.
+- **Enemy and quest tooltips** now stay clear of the action bars when party progress adds extra lines. Tooltips that can’t wrap shrink to fit the available space and return to normal size when the extra information disappears.
+
 ## 0.5.0 Beta 18
 
 - **Damage meter** now offers a choice of WoW original or ForeverDock. The custom view replaces the native window while Blizzard continues to record combat data. Keep WoW’s damage meter enabled.

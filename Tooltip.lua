@@ -262,12 +262,21 @@ local function DockFit(tip, unit, world)
     if IsPositiveNumber(effectiveScale) and IsPositiveNumber(uiScale)
         and IsPositiveNumber(width) and IsPositiveNumber(height) then
         ratio = effectiveScale / uiScale
+        -- Measure refreshed world content at its original size, even if an
+        -- earlier party update forced the native tooltip to shrink.
+        if world and appliedScale then
+            local scale = tip:GetScale()
+            if IsPositiveNumber(scale) and math.abs(scale - appliedScale) < 0.0001 then
+                ratio = ratio * savedScale / scale
+            end
+        end
         local availableWidth = slot.width - (inset and unitLeftInset or 0)
         local bottomInset = inset and unitBottomInset or 0
         local widthFactor = availableWidth / (width * ratio)
         local effectiveHeight = height * ratio
         exceedsBase = widthFactor < 0.9999 or (not world and effectiveHeight > slot.height - bottomInset)
-        factor = math.min(1, widthFactor, (slot.maxHeight - bottomInset) / effectiveHeight)
+        local maxHeight = world and worldSlot.maxHeight or slot.maxHeight
+        factor = math.min(1, widthFactor, (maxHeight - bottomInset) / effectiveHeight)
     end
     return destination, factor, exceedsBase, ratio
 end
@@ -280,14 +289,16 @@ local function RestoreNativeScale()
     if IsPositiveNumber(scale) and math.abs(scale - applied) < 0.0001 then GameTooltip:SetScale(previous) end
 end
 
-local function FitNative(tip, factor)
-    if factor >= 0.9999 then return end
+local function FitNative(tip, factor, world)
+    if factor >= 0.9999 then
+        if world then RestoreNativeScale() end
+        return
+    end
     local scale = tip:GetScale()
     if not IsPositiveNumber(scale) then return end
     if not appliedScale or math.abs(scale - appliedScale) >= 0.0001 then savedScale = scale end
-    -- A refresh may shorten the tooltip. Keep the fitted scale until the
-    -- hover ends, reducing it further only when additional content needs room.
-    local nextScale = scale * factor
+    local nextScale = (world and savedScale or scale) * factor
+    if math.abs(scale - nextScale) < 0.0001 then return end
     tip:SetScale(nextScale)
     local actualScale = tip:GetScale()
     appliedScale = IsPositiveNumber(actualScale) and actualScale or nextScale
@@ -417,9 +428,9 @@ local function UpdateTooltip(tip)
         end
         Card:Hide()
         SetTrackerLayer(tip, slot.aboveTracker)
-        -- Restricted quest rows and embedded widgets stay native and can
-        -- extend left across the tracker at their original text size.
-        if not world then FitNative(tip, factor) end
+        -- Keep restricted party progress and embedded widgets native, but
+        -- constrain their complete frame to the same lane as the wrapped card.
+        FitNative(tip, factor, world)
         current.point = destination
         if not inSlot or not SamePoint(point, destination) then PlaceTooltip(tip, anchorType, destination) end
         if not pcall(ShowSkin, tip) then pcall(RestoreSkin) end
