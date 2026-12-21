@@ -255,8 +255,8 @@ function Theme.SetWindowSurface(frame, style, enabled)
     end
 end
 
-function Theme.PaintMeterWindow(frame)
-    PaintPanel(frame, { 4, 1, 1, 1, 1 }, tracker, 12 / 180, 12 / 168)
+function Theme.PaintMeterWindow(frame, slices)
+    PaintPanel(frame, { 4, 1, 1, 1, 1 }, tracker, 12 / 180, 12 / 168, false, slices)
 end
 
 function Theme.StatusIconWell(frame)

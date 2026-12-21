@@ -962,55 +962,147 @@ function Options:BuildPetControls(page)
 end
 
 local function BuildMeterPage(page, groups)
-    Label(page, "Use dock theme", 14, 43, 146)
-    UI.AddSkinToggle(page, "meter", 164, 42)
-    Label(page, "Styles WoW’s built-in damage meter.", 14, 73, 408)
+    Label(page, "Meter display", 14, 43, 146)
+    Label(page, "Keep WoW’s damage meter enabled for data collection.", 14, 73, 425)
     Divider(page, 107)
     AddAppearanceHeading(page, 122)
     AddAppearanceRow(page, groups.meter, 147)
     local owner = page
     page = AfterAppearance(page, "meter")
     Divider(page, 200)
-    Label(page, "Main window size", 14, 211, 150, "GameFontNormal")
-    local sizing = Dock.MeterSizing
-    local rows, pending = {}, {}
-    local function RefreshSize()
-        local editable, hint = sizing:Status()
-        for key, counter in pairs(rows) do
-            local value, low, high = sizing:Read(key)
-            UI.SetCounter(counter, value, low, high, 10, "", editable)
-        end
-        for key, marker in pairs(pending) do marker:SetShown(sizing:HasDraft(key)) end
-        local changed = sizing:HasDraft()
-        page.sizeHint:SetText(changed and "Apply before leaving this page, then save in WoW Edit Mode."
-            or "Shift-click + or − to adjust by 10.")
-        page.sizeStatus:SetText(hint)
-        page.sizeEditor:SetText(changed and "Apply in WoW Edit Mode" or "Open WoW Edit Mode")
-        page.sizeEditor:SetEnabled(sizing:CanOpenEditor() and (not changed or editable) or false)
+    local meter = Dock.MeterSizing
+    local draft, toolbar, preview
+    local defaults = {width=300, height=200, scale=100, x=12, y=-150, names=12, values=12,
+        title=13, row=20, gap=2, background=82, bars=78, tint=95, auto=true, icons=true,
+        rank=true, classes=true, border=true, percent=true, short=true, nameWidth=100}
+    Label(page, "ForeverDock layout", 14, 210, 200, "GameFontNormal")
+    Label(page, "After combat, hover for spells or click a player to pin their details.", 14, 239, 424)
+    Label(page, "Gear opens settings and reset. Edit moves and resizes the meter.", 14, 262, 424)
+    local function allowed()
+        return Dock:CanEditFloatingOpacity() and Dock.Layout.Managed(settings, "meter")
     end
-    for i, field in ipairs({ { "FrameWidth", "Width" }, { "FrameHeight", "Maximum height" } }) do
-        local key, y = field[1], 243 + (i - 1) * 28
-        Label(page, field[2], 14, y + 1, 140)
-        pending[key] = Label(page, "Pending", 287, y + 1, 100, "GameFontNormalSmall")
-        rows[key] = UI.Counter(page, 164, y, 115, function(step)
-            sizing:Adjust(key, step)
-            RefreshSize()
+    local function finish(save)
+        if save and allowed() then
+            draft.enabled = true
+            settings.meterDisplay = draft
+        end
+        meter:Discard()
+        draft = nil
+        if save and allowed() then Dock.WindowSkins:RefreshMeterDisplay() end
+        panel:Show()
+    end
+    local function buildEditor()
+        toolbar = CreateFrame("Frame", nil, Dock.Canvas)
+        meter.toolbar = toolbar
+        toolbar:SetFrameStrata("DIALOG")
+        toolbar:SetSize(398, 480)
+        toolbar:SetPoint("RIGHT", Dock.Canvas, "RIGHT", -16, 0)
+        toolbar:SetClampedToScreen(true)
+        toolbar:SetMovable(true)
+        toolbar:EnableMouse(true)
+        toolbar:RegisterForDrag("LeftButton")
+        toolbar:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        toolbar:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        Dock.Theme.PaintPanel(toolbar)
+        Label(toolbar, "Damage meter   /   Sample data", 14, 10, 360, "GameFontNormal")
+        Label(toolbar, "Drag either panel. Scroll the sample to see more rows.", 14, 34, 370)
+        local counters, switches = {}, {}
+        local function refresh()
+            draft.header = draft.title+8
+            draft.row = math.max(draft.row, draft.names+2, draft.values+2)
+            preview = meter:Preview(draft)
+            for key, c in pairs(counters) do
+                UI.SetCounter(c, draft[key], c.min, c.max, c.jump, c.unit, true)
+            end
+            for key, b in pairs(switches) do Dock.Theme.SetSwitch(b, draft[key] == true) end
+        end
+        for i, preset in ipairs({{"Compact",220,14,10,1}, {"Standard",300,20,12,2}, {"Detailed",400,26,14,3}}) do
+            Button(toolbar, preset[1], 14+(i-1)*126, 60, 118, function()
+                draft.width, draft.row, draft.names, draft.values, draft.gap = preset[2],preset[3],preset[4],preset[4],preset[5]
+                draft.icons, draft.percent = i ~= 1, i ~= 1
+                draft.title, draft.scale, draft.height = preset[4]+1, 100, i == 1 and 130 or i == 2 and 200 or 300
+                refresh()
+            end)
+        end
+        for i, field in ipairs({
+            {"width","Width",160,700}, {"height","Max height",80,600}, {"scale","Scale",50,150,"%"},
+            {"title","Header text",9,22}, {"names","Names",8,22}, {"values","Values",8,22},
+            {"row","Row height",10,40}, {"gap","Row gap",0,12}, {"background","Backdrop",0,100,"%"},
+            {"bars","Bar opacity",0,100,"%"}, {"tint","Header fill",0,100,"%"}, {"nameWidth","Name width",20,100,"%"},
+        }) do
+            local key, x, y = field[1], 14+((i-1)%2)*191, 94+math.floor((i-1)/2)*27
+            Label(toolbar, field[2], x,y,84)
+            local c = UI.Counter(toolbar,x+84,y,96,function(step)
+                draft[key] = math.max(field[3],math.min(field[4],draft[key]+step))
+                refresh()
+            end)
+            c.min,c.max,c.unit,c.jump = field[3],field[4],field[5],field[4] >= 100 and 10 or 2
+            counters[key] = c
+        end
+        for i, field in ipairs({{"auto","Fit rows"},{"icons","Class icons"},{"rank","Rank"},
+            {"classes","Class colours"},{"border","Outline"},{"percent","Percentages"},{"short","Short values"},{"rate","DPS / HPS"}}) do
+            local key, x, y = field[1],14+((i-1)%2)*191,256+math.floor((i-1)/2)*28
+            Label(toolbar,field[2],x,y,114)
+            switches[key] = Switch(toolbar,x+122,y,function()
+                draft[key] = not draft[key]
+                refresh()
+            end)
+        end
+        Label(toolbar,"Choose the statistic and fight on the sample. Restricted values",14,398,370)
+        Label(toolbar,"use WoW’s raw display without calculated percentages.",14,416,370)
+        Button(toolbar,"Reset",14,442,98,function() draft = Dock.CopyPreferences(defaults) refresh() end)
+        Button(toolbar,"Cancel",124,442,98,function() finish(false) end)
+        UI.primary(toolbar,"Save and show",234,442,150,function() finish(true) end)
+        toolbar.refresh = refresh
+        toolbar:RegisterEvent("PLAYER_REGEN_DISABLED")
+        toolbar:SetScript("OnEvent",function(self) if self:IsShown() then meter:Discard() end end)
+    end
+    function Options.OpenMeterEditor()
+        if not allowed() then return end
+        SetPage("meter")
+        draft = Dock.CopyPreferences(settings.meterDisplay or defaults)
+        panel:Hide()
+        if not toolbar then buildEditor() end
+        toolbar.refresh()
+        toolbar:Show()
+        toolbar:SetFrameLevel(preview:GetFrameLevel()+10)
+        preview:EnableMouse(true)
+        preview:SetMovable(true)
+        preview:RegisterForDrag("LeftButton")
+        preview:SetScript("OnDragStart",function(self) self:StartMoving() end)
+        preview:SetScript("OnDragStop",function(self)
+            self:StopMovingOrSizing()
+            draft.x = self:GetLeft()*draft.scale/100 - Dock.Canvas:GetLeft()
+            draft.y = self:GetTop()*draft.scale/100 - Dock.Canvas:GetTop()
+            toolbar.refresh()
         end)
     end
-    page.sizeEditor = UI.link(page, "Open WoW Edit Mode", 164, 300, 180, function() sizing:OpenEditor() end)
-    page.sizeHint = Label(page, "", 14, 326, 408)
-    page.sizeStatus = Label(page, "", 14, 350, 408)
-    Label(page, "The themed window grows with the visible rows up to this height.", 14, 375, 408)
-    owner:HookScript("OnShow", RefreshSize)
-    owner:HookScript("OnHide", function() sizing:Discard() end)
-    for _, event in ipairs({ "EDIT_MODE_LAYOUTS_UPDATED", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "ADDON_LOADED" }) do
-        owner:RegisterEvent(event)
+    local edit = UI.primary(page, "Edit meter layout", 14, 300, 194, Options.OpenMeterEditor)
+    local native, custom
+    local function refreshPage()
+        local p = settings and settings.meterDisplay
+        local selected = p and p.enabled or false
+        edit:SetEnabled(allowed())
+        native:SetEnabled(allowed())
+        custom:SetEnabled(allowed())
+        native.selection:SetShown(not selected)
+        custom.selection:SetShown(selected)
     end
-    owner:SetScript("OnEvent", function(self, event, name)
-        if self:IsVisible() and (event ~= "ADDON_LOADED" or name == "Blizzard_DamageMeter") then RefreshSize() end
-    end)
-    RefreshSize()
-    return 402
+    local function choose(enabled)
+        if not allowed() then return end
+        settings.meterDisplay = settings.meterDisplay or Dock.CopyPreferences(defaults)
+        settings.meterDisplay.enabled = enabled
+        Dock.WindowSkins:RefreshMeterDisplay()
+        refreshPage()
+    end
+    native = Button(owner, "WoW original", 144,42,135,function() choose(false) end,"tab")
+    custom = Button(owner, "ForeverDock", 285,42,135,function() choose(true) end,"tab")
+    Options.RefreshMeterPage = refreshPage
+    owner:HookScript("OnShow", refreshPage)
+    owner:RegisterEvent("PLAYER_REGEN_ENABLED")
+    owner:RegisterEvent("PLAYER_REGEN_DISABLED")
+    owner:SetScript("OnEvent",function(self) if self:IsVisible() then refreshPage() end end)
+    return 350
 end
 
 local function BuildTooltipPage(page)
@@ -3574,6 +3666,7 @@ function Options:Refresh(currentSettings, rect, layout)
     if layout then currentLayout = layout end
     if not panel then return end
 
+    if self.RefreshMeterPage then self.RefreshMeterPage() end
     if self.RefreshPetControls then self.RefreshPetControls() end
     for key, section in pairs(pages) do
         if section.toggle then
@@ -3669,10 +3762,18 @@ function Options:Refresh(currentSettings, rect, layout)
     UpdatePanelSize()
 end
 
+function Options:EditMeter()
+    if not Dock:CanEditFloatingOpacity() or self.layoutPreview or Dock.MeterSizing:IsEditing() then return end
+    if not panel then Build() end
+    self:Refresh(settings, anchorRect, currentLayout)
+    self.OpenMeterEditor()
+end
+
 function Options:Toggle(rect, currentSettings)
     settings = currentSettings
     anchorRect = rect
     if not panel then Build() end
+    Dock.MeterSizing:Discard()
     if self.layoutPreview then
         Options.SetLayoutPreview(nil)
         self:Refresh(settings)
@@ -3686,6 +3787,7 @@ function Options:Toggle(rect, currentSettings)
 end
 
 function Options:Close()
+    Dock.MeterSizing:Discard()
     if self.layoutPreview then Options.SetLayoutPreview(nil) end
     if panel then
         CloseOpacityRules()

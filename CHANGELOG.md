@@ -1,3 +1,13 @@
+## 0.5.0 Beta 18
+
+- **Damage meter** now offers a choice of WoW original or ForeverDock. The custom view replaces the native window while Blizzard continues to record combat data. Keep WoW’s damage meter enabled.
+- **Edit and move** opens a draggable sample meter with Compact, Standard and Detailed presets. Adjust width, maximum height, scale, row spacing, text sizes, colours and opacity. Fit rows lets the window grow with the list.
+- **Meter header** lets you switch between damage, healing and other supported statistics, choose Current, Overall or a recent fight, and minimise the window.
+- **Clearer rows** show DPS or HPS in brackets to one decimal place, followed by the total and optional percentage. Tighter, aligned columns leave more room for names. The meter checks for updates up to ten times per second in combat.
+- **Spell breakdowns** are available after combat. Hover for a quick summary or click a player to pin a scrollable list. Percentages show each spell’s share of that player’s total. Click again to close or select another player to switch.
+- **Meter settings** let you toggle ranks, class icons, DPS or HPS, percentages and short values. Reset data clears all sessions. Confirmation is on by default and can be switched off in the gear menu.
+- **Edit Mode safety** removes the old sizing handoff that could trigger Lua errors. The custom editor uses sample data, and restricted combat details are omitted when WoW makes them unavailable.
+
 ## 0.5.0 Beta 17
 
 - **Player compass** adds a themed dial with a gold needle that shows which way you are facing. It is click-through during play.
