@@ -210,7 +210,7 @@ local function NewCell(title, texture, itemID)
         cell.icon:SetTexture(texture)
     end
     cell.icon:SetPoint("CENTER", cell.well, "CENTER")
-    cell.value = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cell.value = Dock.Fonts.Text("dock", cell, nil, "OVERLAY", "GameFontHighlightSmall")
     cell.value:SetJustifyH("LEFT")
     cell.value:SetWordWrap(false)
     cell.value:SetPoint("LEFT", cell.well, "RIGHT", 3, 0)

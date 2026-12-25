@@ -310,17 +310,25 @@ local function OpenQuestJournal()
         return
     end
     local id = FocusedQuestID()
-    if id ~= trackedQuestID then id = nil end
     if kind == "kerzo" then
-        if not journal then Routes.Message("Kerzo Classic Quest Log is unavailable.") return end
+        if not journal or (journal.IsForbidden and journal:IsForbidden()) then
+            Routes.Message("Kerzo Classic Quest Log is unavailable.") return
+        end
         -- Use the handler Kerzo's shortcut calls. The first open can select a recent quest.
+        local visible = journal:IsVisible()
+        local closing = journal.LayoutEstaCerrando and journal:LayoutEstaCerrando()
+        local opening = Readable(visible) and Readable(closing) and (not visible or closing)
         journal:CambiarVisibilidad()
         local list = journal.RegistroMisiones
-        if id and journal:IsVisible() and list and type(list.SeleccionarMision) == "function" then
+        visible = journal:IsVisible()
+        if id and opening and Readable(visible) and visible and list and type(list.SeleccionarMision) == "function" then
+            -- Expand the quest's category first. Kerzo's list refresh substitutes
+            -- the first visible quest if its selection is absent from the list.
+            -- Expanding after selecting would therefore require a second open.
+            if type(list.IrAMision) == "function" then list:IrAMision(id) end
             list:SeleccionarMision(id)
             journal:ActivarPanel("VisorDetalle", true)
             journal:Refrescar()
-            list:IrAMision(id)
         end
     else
         if not OpenQuestLog and not ToggleQuestLog and C_AddOns.LoadAddOn then C_AddOns.LoadAddOn("Blizzard_WorldMap") end
@@ -472,7 +480,7 @@ local function Build()
     end)
     controls.questLog:Show()
 
-    questTitle = panels.quest:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    questTitle = Dock.Fonts.Text("tracker", panels.quest, nil, "ARTWORK", "GameFontNormal")
     questTitle:SetJustifyH("LEFT")
     questTitle:SetMaxLines(2)
     questTitle:SetWordWrap(true)
@@ -496,7 +504,7 @@ local function Build()
     questContent = CreateFrame("Frame", nil, questScroll)
     questContent:SetSize(1, 1)
     questScroll:SetScrollChild(questContent)
-    questObjectives = questContent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    questObjectives = Dock.Fonts.Text("tracker", questContent, nil, "ARTWORK", "GameFontHighlightSmall")
     questObjectives:SetPoint("TOPLEFT")
     questObjectives:SetJustifyH("LEFT")
     questObjectives:SetJustifyV("TOP")

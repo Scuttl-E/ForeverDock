@@ -397,7 +397,7 @@ function Theme.SkinActionButton(button, swipeAlpha)
     return trim
 end
 
-local function BuildButton(parent, secureTemplate, name)
+local function BuildButton(parent, secureTemplate, name, group)
     local button = CreateFrame("Button", name, parent, secureTemplate)
     button:EnableMouse(true)
     button:RegisterForClicks("LeftButtonUp")
@@ -407,9 +407,10 @@ local function BuildButton(parent, secureTemplate, name)
     label:SetJustifyH("CENTER")
     label:SetWordWrap(false)
     button:SetFontString(label)
-    button:SetNormalFontObject(GameFontHighlightSmall)
-    button:SetHighlightFontObject(GameFontHighlightSmall)
-    button:SetDisabledFontObject(GameFontDisableSmall)
+    local normal = Dock.Fonts.Button(group, "GameFontHighlightSmall")
+    button:SetNormalFontObject(normal)
+    button:SetHighlightFontObject(normal)
+    button:SetDisabledFontObject(Dock.Fonts.Button(group, "GameFontDisableSmall"))
     Theme.Color(label, "SetTextColor", "highlight", 1.00, 0.86, 0.63)
     return button
 end
@@ -460,8 +461,8 @@ local function Highlight(button, plate)
     return button
 end
 
-function Theme.Button(parent)
-    local button = BuildButton(parent)
+function Theme.Button(parent, group)
+    local button = BuildButton(parent, nil, nil, group)
     PaintPanel(button, { 6, 0.88, 0.85, 0.79, 1 }, controlPlate, 0.125, 0.25)
     return Highlight(button, true)
 end
@@ -479,10 +480,10 @@ local function SetExpanded(button, expanded)
     button.selection:SetShown(expanded)
 end
 
-function Theme.MenuButton(parent, style)
-    if not style then return Theme.Button(parent) end
+function Theme.MenuButton(parent, style, group)
+    if not style then return Theme.Button(parent, group) end
     local raised = style == "primary" or style == "danger"
-    local button = raised and Theme.Button(parent) or Highlight(BuildButton(parent), style == "link" or style == "quiet")
+    local button = raised and Theme.Button(parent, group) or Highlight(BuildButton(parent, nil, nil, group), style == "link" or style == "quiet")
     local label = button:GetFontString()
     if style == "navigation" or style == "disclosure" or style == "tab" or style == "primary" then
         button.selection = MenuFill(button, "highlight", style == "tab" and 0.30 or 0.17, raised)
@@ -523,8 +524,8 @@ function Theme.MenuButton(parent, style)
     return button
 end
 
-local function BuildSkinnedButton(parent, texture, secureTemplate, name)
-    local button = BuildButton(parent, secureTemplate, name)
+local function BuildSkinnedButton(parent, texture, secureTemplate, name, group)
+    local button = BuildButton(parent, secureTemplate, name, group)
     local asset = TexturePath(texture)
     button:SetNormalTexture(asset)
     button:SetPushedTexture(asset)
@@ -542,8 +543,8 @@ local function BuildSkinnedButton(parent, texture, secureTemplate, name)
     return button
 end
 
-function Theme.DeckTab(parent, secureTemplate, name)
-    return BuildSkinnedButton(parent, deckTab, secureTemplate, name)
+function Theme.DeckTab(parent, secureTemplate, name, group)
+    return BuildSkinnedButton(parent, deckTab, secureTemplate, name, group or "dock")
 end
 
 local portraitTab = media .. "PortraitTab.tga"
@@ -586,7 +587,7 @@ local function AddActiveMark(button)
 end
 
 function Theme.DockToggle(parent, secureTemplate)
-    local button = BuildSkinnedButton(parent, dockButton, secureTemplate)
+    local button = BuildSkinnedButton(parent, dockButton, secureTemplate, nil, "tracker")
     AddActiveMark(button)
     return button
 end

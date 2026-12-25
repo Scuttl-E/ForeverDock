@@ -57,7 +57,7 @@ local function ReadLine(region, source, key)
             text, clipped = full, true
         end
     end
-    return { text, file, size, flags or "", r, g, b, a }, clipped
+    return { text, Dock.Fonts.Face("tips",file), Dock.Fonts.Size(size, "tips"), Dock.Fonts.Flags("tips", flags), r, g, b, a }, clipped
 end
 
 local function ReadTooltip(tip, dockSkin, world)
@@ -129,6 +129,7 @@ local function NewLine(justify)
 end
 
 local function SetLine(line, data)
+    Dock.Fonts.Shadow(line, "tips")
     line:SetFont(data[2], data[3], data[4])
     line:SetTextColor(data[5], data[6], data[7], data[8])
     line:SetText(data[1])

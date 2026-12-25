@@ -1,6 +1,7 @@
 local _, Dock = ...
 local Frames = {}
 Dock.SituationalFrames = Frames
+local isSecret = issecretvalue or function() return false end
 
 Frames.Entries = {
     { key = "situationalPlayer", label = "Player", role = "offense", unit = "player", offset = -185 },
@@ -10,6 +11,7 @@ Frames.Entries = {
 
 local classic = {
     Portrait = true, Mirror = false, Resource = true, Name = "inside", Align = "auto",
+    NameAlign = "auto", HealthAlign = "auto",
     HealthText = "none", ResourceText = "none", Width = 180, Height = 22,
     Scale = 100, Opacity = 100, AuraScale = 100, ShowBuffs = false, ShowDebuffs = false, AuraAbove = false,
 }
@@ -25,13 +27,32 @@ Frames.Modes = {
 }
 Frames.Ranges = { Width = {100, 420}, Height = {16, 54}, Scale = {50, 200}, Opacity = {0, 100},
     AuraScale = {50, 200}, X = {-2000, 2000}, Y = {-2000, 2000} }
-local values = { Name = {inside=true, above=true, hidden=true}, Align = {auto=true, LEFT=true, CENTER=true, RIGHT=true} }
+local values = { Name = {inside=true, stacked=true, above=true, hidden=true}, Align = {auto=true, LEFT=true, CENTER=true, RIGHT=true} }
+values.NameAlign, values.HealthAlign = values.Align, values.Align
 local numbers = {none=true, percent=true, current=true, both=true}
 values.HealthText, values.ResourceText = numbers, numbers
 values.Anchor = {layout=true, dock=true, fixed=true}
 
+function Frames:Range(profile, key, field)
+    local range = self.Ranges[field]
+    if field ~= "Height" or profile[key .. "Name"] ~= "stacked" then return range end
+    -- ResourceMeter has a 1/8-height lip on each side. Leave space inside
+    -- the continuous health fill for both font lines and their descenders.
+    local _, size = GameFontHighlightSmall:GetFont()
+    if isSecret(size) or type(size) ~= "number" then size = 12 end
+    local minimum = math.max(40, math.ceil((2 * Dock.Fonts.Size(size, "frames") + 4) / 0.75))
+    return {minimum, math.max(minimum, range[2])}
+end
+
 function Frames:Read(profile, key, field)
     local v = profile[key .. field]
+    if field == "Height" and profile[key .. "Name"] == "stacked" then
+        local range = self:Range(profile, key, field)
+        return math.max(range[1], math.min(range[2], tonumber(v) or classic.Height))
+    end
+    if field == "NameAlign" or field == "HealthAlign" then
+        return values[field][v] and v or "auto"
+    end
     if v ~= nil then return v end
     if field == "X" or field == "Y" then return 0 end
     if field == "Anchor" then
@@ -69,6 +90,15 @@ function Frames:Init(profile)
 end
 
 function Frames:Appearance(profile, key, source)
+    if source == "minimalRows" then
+        -- This mode is a layout change: retain the user's chosen numbers,
+        -- width, scale, aura settings, opacity and other independent choices.
+        return {
+            [key .. "Name"] = "stacked", [key .. "Portrait"] = false, [key .. "Resource"] = false,
+            [key .. "NameAlign"] = "auto", [key .. "HealthAlign"] = "auto",
+            [key .. "Height"] = math.max(42, self:Read(profile, key, "Height")),
+        }
+    end
     local changes = {}
     if not presets[source] and not self.Modes[source] then return end
     for field, default in pairs(classic) do
@@ -82,6 +112,8 @@ function Frames:Appearance(profile, key, source)
 end
 
 function Frames:Preset(profile, key)
+    if self:Read(profile, key, "Name") == "stacked" and not self:Read(profile, key, "Portrait")
+        and not self:Read(profile, key, "Resource") then return "minimalRows" end
     for name, preset in pairs(presets) do
         local same = true
         for field, default in pairs(classic) do
@@ -100,11 +132,11 @@ function Frames:Follows(profile, entry, role)
 end
 
 local frames, settings, preview, nativeAlpha = {}
+local referenceKey
 local moving
 local outlines = {}
 local actionHandle, layoutDrag
 local events = CreateFrame("Frame")
-local isSecret = issecretvalue or function() return false end
 -- WoW owns live aura selection, textures and expiration. Only the layout
 -- preview uses addon-owned textures, never combat aura records.
 local auraSize = 20
@@ -192,10 +224,38 @@ local function Meter(frame)
     return meter
 end
 
+local function IndividualPreview()
+    return settings and preview and Frames.Modes[preview]
+        and settings[preview .. "Visibility"] ~= "off" and not InCombatLockdown()
+end
+
+local function PreviewReference()
+    if not IndividualPreview() then return end
+    if preview ~= "situationalPlayer" then return "situationalPlayer" end
+    local mode = settings.situationalPlayerVisibility
+    if mode == "healing" or (mode == "either" and Dock.Bars:IsCombatVisible("healing")) then
+        return "situationalFriendly"
+    elseif mode == "offense" or mode == "either" then
+        return "situationalEnemy"
+    elseif settings.situationalEnemyVisibility == "off" and settings.situationalFriendlyVisibility ~= "off" then
+        return "situationalFriendly"
+    end
+    return "situationalEnemy"
+end
+
+local function IsReference(entry)
+    return IndividualPreview() and entry.key == referenceKey
+end
+
 local function Role(entry)
     local mode = settings[entry.key .. "Visibility"]
     if mode == "either" then
         if preview == "healing" or preview == "offense" then return preview end
+        if IndividualPreview() then
+            local target = preview == "situationalPlayer" and referenceKey or preview
+            if target == "situationalFriendly" then return "healing" end
+            if target == "situationalEnemy" then return "offense" end
+        end
         return Dock.Bars:IsCombatVisible("healing") and "healing" or "offense"
     end
     if mode == "offense" or mode == "healing" then return mode end
@@ -217,7 +277,8 @@ end
 
 local function IsPreviewed(entry)
     return settings and preview and settings[entry.key .. "Visibility"] ~= "off"
-        and (preview == entry.key or Frames:Follows(settings, entry, preview))
+        and ((IndividualPreview() and preview == entry.key)
+            or ((preview == "offense" or preview == "healing") and Frames:Follows(settings, entry, preview)))
 end
 
 function Frames:SetDragHighlight(frame, shown)
@@ -423,7 +484,7 @@ local function Create(entry)
     frame.nameBar = Meter(frame)
     frame.nameBar:SetValue(1)
     local function Text(parent)
-        local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        local text = Dock.Fonts.Text("frames", parent, nil, "OVERLAY", "GameFontHighlightSmall")
         text:SetWordWrap(false)
         return text
     end
@@ -484,23 +545,32 @@ local function Orient(frame, entry)
     Row(frame.nameBar, 0, 0, title)
     Row(frame.health, hpInset, title, height)
     Row(frame.power, powerInset, title + height, resource)
-    local function Fit(text, parent, inset, alignment, left, right)
+    local function Fit(text, parent, inset, alignment, left, right, y)
         local pad = math.max(5, diameter - inset)
         text:ClearAllPoints()
-        text:SetPoint("LEFT", parent, "LEFT", (mirror and 5 or pad) + (left or 0), 0)
-        text:SetPoint("RIGHT", parent, "RIGHT", -(mirror and pad or 5) - (right or 0), 0)
+        text:SetPoint("LEFT", parent, "LEFT", (mirror and 5 or pad) + (left or 0), y or 0)
+        text:SetPoint("RIGHT", parent, "RIGHT", -(mirror and pad or 5) - (right or 0), y or 0)
         text:SetJustifyH(alignment)
     end
-    local split = name == "inside" and get("HealthText") ~= "none"
-    local right = align == "RIGHT"
+    local stacked, hasValues = name == "stacked", get("HealthText") ~= "none"
+    local split = name == "inside" and hasValues
+    local nameAlign, healthAlign = get("NameAlign"), get("HealthAlign")
+    if nameAlign == "auto" then nameAlign = stacked and "CENTER" or align end
+    if healthAlign == "auto" then
+        healthAlign = stacked and "CENTER" or (split and (nameAlign == "RIGHT" and "LEFT" or "RIGHT") or align)
+    end
+    -- For the single-row modes, use disjoint slots even when both texts
+    -- request the same alignment. Align each text within its own slot.
+    local order = { LEFT = 1, CENTER = 2, RIGHT = 3 }
+    local right = order[nameAlign] > order[healthAlign] or (nameAlign == healthAlign and nameAlign == "RIGHT")
     local share = split and math.floor((width - diameter - 6) * (get("HealthText") == "both" and 0.58 or 0.43)) or 0
     local rest = split and width - diameter - 6 - share or 0
-    Fit(frame.label, frame.health, hpInset, align, right and share or 0, right and 0 or share)
-    Fit(frame.hpText, frame.health, hpInset, split and (right and "LEFT" or "RIGHT") or align,
-        right and 0 or rest, right and rest or 0)
+    local rowOffset = stacked and hasValues and height * 0.75 / 4 or 0
+    Fit(frame.label, frame.health, hpInset, nameAlign, right and share or 0, right and 0 or share, rowOffset)
+    Fit(frame.hpText, frame.health, hpInset, healthAlign, right and 0 or rest, right and rest or 0, -rowOffset)
     Fit(frame.powerText, frame.power, powerInset, align)
-    Fit(frame.heading, frame.nameBar, diameter, align)
-    frame.label:SetShown(name == "inside")
+    Fit(frame.heading, frame.nameBar, diameter, nameAlign)
+    frame.label:SetShown(name == "inside" or stacked)
     frame.heading:SetShown(title > 0)
     frame.hpText:SetShown(get("HealthText") ~= "none")
     frame.powerText:SetShown(get("ResourceText") ~= "none")
@@ -574,6 +644,7 @@ function Frames:Refresh()
     if not settings then return end
     RefreshActionHandle()
     local replaceTarget, keepTarget = false, false
+    local individual = IndividualPreview()
     for _, entry in ipairs(self.Entries) do
         local frame = frames[entry.key]
         if frame then
@@ -588,12 +659,17 @@ function Frames:Refresh()
             local live = not isSecret(exists) and exists and matches
                 and (standalone or (role and Dock.Bars:IsCombatVisible(role)))
             local previewed = IsPreviewed(entry)
-            local sample = previewed and not live and entry.label
+            local referenced = IsReference(entry)
+            local showing = previewed or referenced
+            -- Only the paired frames are shown during an individual preview.
+            -- Outside preview (including combat) the ordinary live rules win.
+            live = live and (not individual or showing)
+            local sample = showing and not live and entry.label
             if live or sample then Paint(frame, entry, sample) end
-            local enabled = frame.auras.container and (live or previewed)
-            local mode = enabled and (previewed and "preview" or "live") or false
+            local enabled = frame.auras.container and (live or showing)
+            local mode = enabled and (showing and "preview" or "live") or false
             if frame.auraMode ~= mode then
-                ShowAuras(frame.auras, not not enabled, previewed)
+                ShowAuras(frame.auras, not not enabled, showing)
                 frame.auraMode = mode
             end
             frame:EnableMouse(not not previewed)
@@ -607,22 +683,28 @@ function Frames:Refresh()
     UseNativeTarget(settings.nativeTargetMode == "hide" or (settings.nativeTargetMode ~= "keep" and replaceTarget and not keepTarget))
 end
 
+local function ConfigureFrame(entry)
+    local key = entry.key
+    local frame = frames[key] or Create(entry)
+    frames[key] = frame
+    local scale = settings[key .. "Scale"] or 100
+    Place(frame, entry)
+    Orient(frame, entry)
+    frame:SetAlpha((settings[key .. "Opacity"] or 100) / 100)
+    frame.auras:SetScale((settings[key .. "AuraScale"] or 100) / scale)
+    ConfigureAuras(frame.auras, entry, settings[key .. "ShowBuffs"] == true,
+        settings[key .. "ShowDebuffs"] == true)
+    frame.auraMode = nil
+end
+
 function Frames:Apply(profile)
     StopDrag(false)
     settings = profile
+    referenceKey = PreviewReference()
     local wanted = false
     for _, entry in ipairs(self.Entries) do
-        if profile[entry.key .. "Visibility"] ~= "off" then
-            local frame = frames[entry.key] or Create(entry)
-            frames[entry.key] = frame
-            local scale = profile[entry.key .. "Scale"] or 100
-            Place(frame, entry)
-            Orient(frame, entry)
-            frame:SetAlpha((profile[entry.key .. "Opacity"] or 100) / 100)
-            frame.auras:SetScale((profile[entry.key .. "AuraScale"] or 100) / scale)
-            ConfigureAuras(frame.auras, entry, profile[entry.key .. "ShowBuffs"] == true,
-                profile[entry.key .. "ShowDebuffs"] == true)
-            frame.auraMode = nil
+        if profile[entry.key .. "Visibility"] ~= "off" or IsReference(entry) then
+            ConfigureFrame(entry)
             wanted = true
         elseif frames[entry.key] then
             ConfigureAuras(frames[entry.key].auras, entry, false)
@@ -647,7 +729,22 @@ end
 function Frames:SetPreview(role)
     StopLayoutDrag(false)
     StopDrag(false)
+    local previousReference = referenceKey
     preview = role
+    referenceKey = PreviewReference()
+    if settings then
+        for _, entry in ipairs(self.Entries) do
+            if IsReference(entry) then
+                -- A disabled counterpart may have no frame yet. Construct it
+                -- using its saved appearance without changing its visibility.
+                ConfigureFrame(entry)
+            elseif entry.key == previousReference and settings[entry.key .. "Visibility"] == "off"
+                and frames[entry.key] then
+                ConfigureAuras(frames[entry.key].auras, entry, false)
+                frames[entry.key].auraMode = nil
+            end
+        end
+    end
     self:Refresh()
 end
 
@@ -661,7 +758,7 @@ end
 
 function Frames:Relinquish()
     StopDrag(false)
-    settings, preview = nil, nil
+    settings, preview, referenceKey = nil, nil, nil
     RefreshActionHandle()
     events:UnregisterAllEvents()
     for _, frame in pairs(frames) do

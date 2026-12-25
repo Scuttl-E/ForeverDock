@@ -569,6 +569,7 @@ local function ApplyProfile(profile, message)
         ProfileStore().recovery = previous
         Dock.Options:Refresh(settings)
         Print(message)
+        if Dock.Fonts.Pending(settings) then Print("Reload the UI to apply profile fonts.") end
         return true
     end
 
@@ -830,7 +831,7 @@ function Dock:SetSituationalFrame(key, field, value, vertical)
         local changes = frames:Appearance(settings, key, value)
         return changes and ApplySettings(settings, changes) or false
     end
-    local range = frames.Ranges[field]
+    local range = frames:Range(settings, key, field)
     if range and type(value) == "number" then
         value = BoundedInteger(value, frames:Read(settings, key, field), range[1], range[2])
     elseif not frames:Valid(key, field, value) then return false end
@@ -1203,6 +1204,7 @@ end
 events:SetScript("OnEvent", function(self, event)
     if event == "PLAYER_LOGIN" then
         InitSettings()
+        Dock.Fonts.Start(settings)
         if EventRegistry and EventRegistry.RegisterCallback then
             EventRegistry:RegisterCallback("EditMode.Enter", function()
                 editMode = true
@@ -1299,6 +1301,8 @@ SlashCmdList.FOREVERDOCK = function(message)
         Print("Offensive bar settings reset.")
     elseif command == "auracheck" then
         Dock.SituationalFrames:DiagnoseAuras(Print)
+    elseif command == "fontcheck" then
+        Dock.Fonts.Diagnose(Print, settings)
     elseif command == "partycheck" then
         Dock.PartyCompass:Diagnose(Print)
     elseif command == "status" then

@@ -1,3 +1,14 @@
+## 0.5.0 Beta 20
+
+- **Appearance & fonts** adds a choice of Cabin Extended (the new default, with Greek and Cyrillic support), Cabin, Noto Sans, Roboto or the game's original font. Set a primary face and independently override the dock, actions, unit frames, chat, tracker, meter, party display, tooltips and menus.
+- **Font controls** offer 85–115% scaling, outline and shadow settings, optional LibSharedMedia sharing, and separate controls for Blizzard interface text, nameplates, unit names, combat text, objectives, quests, tooltips, chat, action counts, zone text and books. Where supported, other addons keep control of their own fonts. The fixed Apply & reload button highlights unapplied changes, and Game font choices show their actual native face safely.
+- **Party Tracker** can hide when distance readings are unavailable, without losing the party roster. The new Show my class buffs option adds personal buff indicators to Blizzard raid frames for supported classes; restricted aura data is omitted when the game does not expose it.
+- **Situational unit frames** add Minimal (two rows), with a continuous health bar behind the name and a separate health-value row. Name and health alignment can be set independently in all modes; automatic alignment and font-aware height preserve legibility.
+- **Unit frame previews** show the player and corresponding enemy or friendly target together using their own saved appearance and position. Only the selected frame can be edited in an individual preview; full layout editing remains unchanged.
+- **Chat** keeps short created tabs at their label widths when all fit, instead of forcing an unnecessary overflow slot after a font change. Genuine overflow still uses the native scrolling and overflow controls.
+- **Flight paths** now show a Drop me off button when flying, which requests the game's early landing and disables itself after the request.
+- **Quest Tracker** opens Kerzo Classic Quest Log on the currently tracked quest on the first click, expanding its category before refreshing the selection. The log still toggles closed normally.
+
 ## 0.5.0 Beta 19
 
 - **Damage meter** fixes a Lua error when switching between Damage Done, Damage Taken and other views while WoW restricts combat data. Column spacing stays the same.

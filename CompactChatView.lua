@@ -65,10 +65,12 @@ end
 
 local function StatusRow(panel, label, offset)
     local name = FontString(panel, false)
+    Dock.Fonts.Style(name, "dock")
     name:SetPoint("LEFT", panel, "LEFT", statusInset, offset)
     name:SetText(label)
     Dock.Theme.Color(name, "SetTextColor", "text", 1, 0.94, 0.84)
     local value = FontString(panel, false)
+    Dock.Fonts.Style(value, "dock")
     value:SetPoint("LEFT", name, "RIGHT", 5, 0)
     value:SetPoint("RIGHT", panel, "RIGHT", -statusInset, offset)
     value:SetJustifyH("RIGHT")
@@ -109,7 +111,7 @@ local function Build()
     root:SetFrameStrata("LOW")
     root:EnableMouse(false)
     Dock.Theme.SetWindowSurface(root, "chat", true)
-    root.copy = Dock.Theme.Button(root)
+    root.copy = Dock.Theme.Button(root, "chat")
     root.copy:SetSize(52, tabHeight)
     root.copy:SetPoint("TOPRIGHT", root, "TOPRIGHT", -inset, -inset)
     root.copy:SetText("Copy")
@@ -142,6 +144,7 @@ local function GetTab(index)
         frame.defaultFont = {frame.label:GetFont()}
         Dock.Theme.Color(frame.label, "SetTextColor", "text", 1, 0.94, 0.84)
         frame.count = FontString(frame, false)
+        Dock.Fonts.Style(frame.count, "chat")
         frame.count:SetPoint("RIGHT", frame, "RIGHT", -countInset, 0)
         frame.count:SetJustifyH("RIGHT")
         Dock.Theme.Color(frame.count, "SetTextColor", "highlight", 1, 0.76, 0.46)
@@ -158,7 +161,7 @@ local function ApplyTypography(frame, stockLabel, stockButton)
         if file then font, size, flags = file, height * scale, style end
         r, g, b, a = stockLabel:GetTextColor()
     end
-    if font then frame.label:SetFont(font, size, flags) end
+    if font then frame.label:SetFont(Dock.Fonts.Face("chat",font), Dock.Fonts.Size(size, "chat"), Dock.Fonts.Flags("chat", flags)) end
     if not isSecret(r) and not isSecret(g) and not isSecret(b) and not isSecret(a) and r and g and b then
         Dock.Theme.UnbindColor(frame.label)
         frame.label:SetTextColor(r, g, b, a or 1)
@@ -240,8 +243,11 @@ local function ReadFeedFont(fontSource, overrideSize)
         scale = 1
     end
     if not font then return end
-    local height = ReadableNumber(overrideSize) and overrideSize > 0 and overrideSize or size
-    return font, height * scale, flags
+    -- A managed chat frame already includes the dock size adjustment.
+    local height = size
+    if ReadableNumber(overrideSize) and overrideSize > 0 then height = Dock.Fonts.Size(overrideSize, "chat")
+    elseif not fontSource then height = Dock.Fonts.Size(size, "chat") end
+    return Dock.Fonts.Face("chat",font), height * scale, Dock.Fonts.Flags("chat", flags)
 end
 
 local function LayoutFeed(width, height, feed, fontSource, overrideSize)
@@ -266,7 +272,7 @@ local function LayoutFeed(width, height, feed, fontSource, overrideSize)
         used = used + 1
         local entry, text = feed[index], GetFeedLine(used)
         text.feedEntry = entry
-        if used > 1 and font then text:SetFont(font, size, flags) end
+        if used > 1 and font then text:SetFont(font, size, flags) Dock.Fonts.Shadow(text, "chat") end
         text:SetSize(width, remaining * lineHeight)
         text:SetMaxLines(remaining)
         local channelR, channelG, channelB = ReadChatColor(entry.color)

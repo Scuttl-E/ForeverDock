@@ -156,24 +156,39 @@ local function RestoreFonts(s)
     return true
 end
 
-local smallFonts = {}
-local function TrackerFont(size)
+-- Keep the native tracker font independent of both the dock quest panel
+-- and the optional tracker window skin. Never modify a shared size preset.
+local trackerFonts, plain = {}, {}
+local function TrackerFont(size, face)
     local preset = _G["ObjectiveTrackerFont" .. size]
-    if preset or size >= 12 then return preset end
-    if not smallFonts[size] and ObjectiveTrackerFont12 then
+    if not face and preset then return preset end
+    local base = preset or ObjectiveTrackerFont12
+    if not base then return end
+    if not trackerFonts[size] then
         local font = CreateFont("ForeverDockObjectiveFont" .. size)
-        font:SetFontObject(ObjectiveTrackerFont12)
-        font:SetFontHeight(size)
-        smallFonts[size] = font
+        font:SetFontObject(base)
+        if face then
+            local _, _, flags = base:GetFont()
+            font:SetFont(face, Dock.Fonts.Size(size, "objective", true), Dock.Fonts.Flags("objective", flags, true))
+            Dock.Fonts.Shadow(font, "objective", true)
+        else
+            font:SetFontHeight(size)
+        end
+        trackerFonts[size] = font
     end
-    return smallFonts[size]
+    return trackerFonts[size]
 end
 
 local function AdjustFonts(s)
     local profile = settings.objectiveAppearance
-    if type(profile) ~= "table" or not Number(profile.fontSize) then return RestoreFonts(s) end
-    local size = Skin:GetValue("fontSize")
-    local line, header = TrackerFont(size), TrackerFont(size + 2)
+    local face = Dock.Fonts.NativeFace("objective")
+    local customSize = s ~= plain and type(profile) == "table" and Number(profile.fontSize)
+    if not face and not customSize then return RestoreFonts(s) end
+    if not ObjectiveTrackerLineFont or not ObjectiveTrackerHeaderFont then return end
+    local size = customSize and Skin:GetValue("fontSize") or select(2, (s.lineFont or ObjectiveTrackerLineFont):GetFont())
+    local title = customSize and size + 2 or select(2, (s.headerFont or ObjectiveTrackerHeaderFont):GetFont())
+    if not Number(size) or not Number(title) then return end
+    local line, header = TrackerFont(size, face), TrackerFont(title, face)
     if not (line and header and ObjectiveTrackerLineFont and ObjectiveTrackerHeaderFont) then return end
     local currentLine, currentHeader = ObjectiveTrackerLineFont:GetFontObject(), ObjectiveTrackerHeaderFont:GetFontObject()
     if not currentLine or not currentHeader or (currentLine == line and currentHeader == header) then return end
@@ -382,7 +397,12 @@ end
 function Skin:Refresh()
     if not settings or InCombatLockdown() or (EditModeManagerFrame and EditModeManagerFrame.editModeActive) then return end
     local kind, frame = Dock.QuestRoutes.Tracker()
+    local native = kind == "native" and frame
+    if plain.lineFont and (not native or Dock.Layout.Managed(settings, "objectiveSkin")) then
+        RestoreFonts(plain)
+    end
     RefreshSkin(self, kind, frame)
+    if native and not owned and AdjustFonts(plain) then DirtyModules(frame) end
     if kind == "questie" then frame = Questie_BaseFrame end
     if kind == "kaliel" then frame = KT_ObjectiveTrackerFrame end
     if kind == "native" and owned then frame = shell end
@@ -411,6 +431,7 @@ function Skin:Apply(currentLayout, profile)
 end
 
 function Skin:Relinquish()
+    RestoreFonts(plain)
     layout, settings = nil, nil
     Dock.Appearance:SetGroup("objectiveImmersive", nil, {})
     Restore()

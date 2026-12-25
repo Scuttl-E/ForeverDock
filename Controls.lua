@@ -186,6 +186,46 @@ local function RetireNativeBags()
     BagsBar:SetParent(bagHolder)
 end
 
+-- A flight can begin while the native action bar is hidden.
+local flightStop
+local function RefreshStop(button)
+    local flying = UnitOnTaxi("player")
+    if isSecret(flying) then return end
+    if not flying then
+        button:Enable()
+        button:SetText("Drop me off")
+    end
+    button:SetShown(flying and true or false)
+end
+
+local function PlaceFlightStop()
+    if not (TaxiRequestEarlyLanding and UnitOnTaxi) then return end
+    if not flightStop then
+        flightStop = Dock.Theme.Button(UIParent, "dock")
+        flightStop:SetSize(150, 28)
+        flightStop:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 190)
+        flightStop:SetText("Drop me off")
+        flightStop:SetScript("OnClick", function(self)
+            local flying = UnitOnTaxi("player")
+            if isSecret(flying) or not flying then return end
+            TaxiRequestEarlyLanding()
+            self:SetText("Stop requested")
+            self:Disable()
+        end)
+        flightStop:SetScript("OnEvent", function(self)
+            RefreshStop(self)
+            C_Timer.After(0.5, function()
+                if self:IsEventRegistered("PLAYER_ENTERING_WORLD") then RefreshStop(self) end
+            end)
+        end)
+    end
+    flightStop:RegisterEvent("PLAYER_ENTERING_WORLD")
+    flightStop:RegisterEvent("PLAYER_CONTROL_LOST")
+    flightStop:RegisterEvent("PLAYER_CONTROL_GAINED")
+    flightStop:RegisterEvent("PLAYER_MOUNT_DISPLAY_CHANGED")
+    RefreshStop(flightStop)
+end
+
 function Controls:Apply(layout, settings)
     if InCombatLockdown() then return end
     if not drawer then Build() end
@@ -224,6 +264,7 @@ function Controls:Apply(layout, settings)
     warhorseButton:RegisterEvent("SPELLS_CHANGED")
     warhorseButton:RegisterEvent("PLAYER_REGEN_ENABLED")
     RefreshWarhorseSpell(warhorseButton)
+    PlaceFlightStop()
 
     Dock.Appearance:SetGroup("utilities", { layout.menu, layout.options, layout.bags, layout.warhorse },
         { menuButton, optionsButton, bagsButton, warhorseButton }, function() return drawer:IsShown() end)
@@ -257,6 +298,7 @@ end
 
 function Controls:Relinquish()
     if InCombatLockdown() then return nil, "The menu and bag row can be restored when combat ends." end
+    if flightStop then flightStop:UnregisterAllEvents() flightStop:Hide() end
     ReleaseNativeBags()
     if managedMenu and managedMenu:GetParent() == drawer then
         managedMenu:ResetMicroMenuPosition()

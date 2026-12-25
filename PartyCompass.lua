@@ -7,6 +7,7 @@ local tabs, members = {}, {}
 local layout, settings, events, dragging
 local orderKey = "partyCompassOrder"
 local elapsed = 0
+local distanceHidden, missingSince = false, nil
 local minimumBadgeWidth, labelRight = 112, 4
 local ringDiameter, arrowScale = 23, 1.35
 -- Bound the painted radius of the rotating needle, including antialiasing.
@@ -82,7 +83,7 @@ local function PositionHonor(rise)
 end
 
 local function PlaceTabs()
-    local count = #members
+    local count = distanceHidden and 0 or #members
     local leftCount = math.ceil(count / 2)
     local health, mana, deck = layout.health, layout.mana, layout.upperDeck
     -- The upper deck remains a stable anchor when a meter has no usable geometry.
@@ -211,8 +212,8 @@ end
 
 local function PaintTab(tab, member, colorArrows)
     local status = MemberStatus(member.unit)
-    local distance, heading, continent
-    if not status then distance, heading, continent = Dock.PartyBearing:Read(member.unit) end
+    local distance, heading, continent = member.distance, member.heading, member.continent
+    if status then distance, heading, continent = nil, nil, nil end
     local suffix = continent and "" or " " .. (status or FormatDistance(distance))
     if tab.distanceText ~= suffix then
         PaintBadge(tab, member, suffix, continent ~= nil)
@@ -234,7 +235,27 @@ local function PaintTab(tab, member, colorArrows)
     tab.ship:SetShown(continent ~= nil)
 end
 
-local function PaintTabs()
+local function PaintTabs(initial)
+    local available = false
+    for _, member in ipairs(members) do
+        member.distance, member.heading, member.continent = Dock.PartyBearing:Read(member.unit)
+        if member.distance ~= nil then available = true end
+    end
+    -- Keep the roster alive while hidden. Avoid flicker during brief data gaps.
+    local hide = false
+    if settings.partyHideNoDistance ~= false and #members > 0 and not available then
+        local now = GetTime()
+        missingSince = missingSince or now
+        hide = distanceHidden or initial or now - missingSince >= 1
+    else
+        missingSince = nil
+    end
+    if initial or hide ~= distanceHidden then
+        CancelDrag()
+        distanceHidden = hide
+        PlaceTabs()
+    end
+    if distanceHidden then return end
     local colorArrows = Compass:GetClassColours()
     for index, member in ipairs(members) do
         local tab = tabs[index]
@@ -261,7 +282,7 @@ end
 
 local function BuildTabs()
     for index = 1, 4 do
-        local tab = Dock.Theme.DeckTab(Dock.Canvas, nil, "ForeverDockPartyCompassTab" .. index)
+        local tab = Dock.Theme.DeckTab(Dock.Canvas, nil, "ForeverDockPartyCompassTab" .. index, "party")
         tab.slot = index
         tab:SetFrameLevel(Dock.Canvas:GetFrameLevel() + 5)
         tab:SetMovable(true)
@@ -327,7 +348,7 @@ end
 
 local function OnUpdate(_, delta)
     elapsed = elapsed + delta
-    if elapsed < 0.12 then return end
+    if elapsed < (distanceHidden and 1 or 0.12) then return end
     elapsed = 0
     PaintTabs()
 end
@@ -396,6 +417,8 @@ function Compass:Diagnose(report)
     local enabled = settings and settings.partyCompassEnabled ~= false and option and settings[option] ~= false
     report(("%s / %s / %s / tracker %s / player position %s"):format(InstanceKind(), group,
         InCombatLockdown() and "combat" or "peace", enabled and "on" or "off", Probe(UnitPosition, "player", true)))
+    self:DiagnoseRaidBuffs(report)
+    if distanceHidden then report("Badges hidden: no subgroup distances available.") end
     for _, unit in ipairs(units) do
         local distance, heading = Dock.PartyBearing:Read(unit)
         report(("%s  position %s  distance %s  range %s  result %s"):format(unit,
@@ -444,8 +467,7 @@ local function UpdateRoster()
     for _, member in ipairs(list) do Keep(member.id) end
     members = ordered
     if #members > 0 and not tabs[1] then BuildTabs() end
-    PlaceTabs()
-    PaintTabs()
+    PaintTabs(true)
     elapsed = 0
     events:SetScript("OnUpdate", #members > 0 and OnUpdate or nil)
 end
@@ -477,11 +499,189 @@ function Compass:SetClassColours(enabled)
     self:RefreshTheme()
 end
 
+-- Blizzard's flat and grouped raid layouts reuse frames as the roster changes.
+-- Only add artwork, never replace a frame script or change its unit or clicks.
+-- Each family occupies a fixed slot from right to left. Group versions and
+-- individual ranks count towards the same coverage. Ignore passive area auras.
+local raidBuffs = {
+    PALADIN = { {19740, 25782, 19742, 25894, 20217, 25898, 20911, 25899, 1038, 25895, 19977, 25890},
+        {53601, 412019} }, -- Blessing, Sacred Shield
+    PRIEST = { {1243, 21562}, {14752, 27681}, {976, 27683}, {6346} }, -- Fortitude, Spirit, Shadow Protection, Fear Ward
+    DRUID = { {1126, 21849}, {467} }, -- Mark/Gift, Thorns
+    MAGE = { {1459, 23028}, {604, 1008} }, -- Intellect, Dampen/Amplify
+    WARLOCK = { {20707, 20762, 20763, 20764, 20765}, {5697}, {132, 2970, 11743} }, -- Soulstone, Breath, detection
+    SHAMAN = { {974, 379}, {546}, {131} }, -- Earth Shield, Water Walking, Water Breathing
+    WARRIOR = { {426972, 50720} }, -- Vigilance
+}
+local buffEvents, raidSlots, dirty = nil, {}, {}
+local buffIDs, buffNames, families = {}, {}, nil
+
+function Compass:HasRaidBuffs()
+    return raidBuffs[ReadText(select(2, UnitClass("player")))] ~= nil
+end
+
+local function IndexBuffs()
+    -- Resolve localised names so higher ranks match without reading a unit's spellbook.
+    for index, family in ipairs(families) do
+        for _, id in ipairs(family) do
+            buffIDs[id] = index
+            local name = C_Spell and C_Spell.GetSpellName and ReadText(C_Spell.GetSpellName(id))
+            if name then buffNames[name] = index end
+        end
+    end
+end
+
+local function InitRaidBuffs(class)
+    families = raidBuffs[class]
+    IndexBuffs()
+    for i = 1, 40 do
+        raidSlots[#raidSlots+1] = {name="CompactRaidFrame" .. i}
+        raidSlots[#raidSlots+1] = {name="CompactRaidGroup" .. math.ceil(i/5) .. "Member" .. ((i-1)%5+1)}
+    end
+end
+
+local function ReadBuffs(unit, textures)
+    local restricted = false
+    for i = 1, 40 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL|PLAYER")
+        if not ok or isSecret(aura) then return true end
+        if aura == nil then return restricted end
+        if not Dock.IsReadableTable(aura) then return true end
+        local id = aura.spellId
+        local index = (not isSecret(id) and buffIDs[id]) or buffNames[ReadText(aura.name)]
+        if index then
+            -- WoW filters by caster even when it withholds the source token.
+            local caster = ReadText(aura.sourceUnit)
+            local mine = not caster or caster == "player"
+            if not mine and UnitIsUnit then mine = UnitIsUnit(caster, "player") end
+            if not isSecret(mine) and mine then
+                if isSecret(aura.icon) then restricted = true else textures[index] = aura.icon end
+            end
+        elseif isSecret(id) and not ReadText(aura.name) then
+            restricted = true
+        end
+    end
+    return true
+end
+
+local function RaidUnit(frame)
+    if not frame then return end
+    local visible = frame:IsVisible()
+    if isSecret(visible) or not visible then return end
+    if isSecret(frame.displayedUnit) then return end
+    local unit = ReadText(frame.displayedUnit) or ReadText(frame.unit)
+    if unit and unit:match("^raid%d+$") then return unit end
+    if unit == "player" then return unit end
+end
+
+local function UpdateRaidBuffs(force)
+    for _, slot in ipairs(raidSlots) do
+        local frame = _G[slot.name]
+        local unit = RaidUnit(frame)
+        if unit and not slot.icons and not InCombatLockdown() then
+            slot.icons, slot.textures = {}, {}
+            local size = #families >= 4 and 10 or 13
+            local width = frame:GetWidth()
+            if not isSecret(width) and type(width) == "number" and width > 0 then
+                size = math.max(6, math.min(size, math.floor((width - 3) / #families) - 1))
+            end
+            for index = 1, #families do
+                local icon = frame:CreateTexture(nil, "OVERLAY", nil, 7)
+                icon:SetSize(size, size)
+                icon:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2 - (index-1)*(size+1), 2)
+                icon:SetTexCoord(.07, .93, .07, .93)
+                icon:Hide()
+                slot.icons[index] = icon
+            end
+        end
+        if slot.icons and (force or unit ~= slot.unit or dirty[unit]) then
+            slot.unit = unit
+            wipe(slot.textures)
+            slot.restricted = unit and ReadBuffs(unit, slot.textures)
+            for index, icon in ipairs(slot.icons) do
+                local texture = slot.textures[index]
+                if texture then icon:SetTexture(texture) end
+                icon:SetShown(texture ~= nil)
+            end
+        end
+    end
+    wipe(dirty)
+end
+
+local function StopRaidBuffs()
+    buffEvents:SetScript("OnUpdate", nil)
+    buffEvents:UnregisterEvent("UNIT_AURA")
+    wipe(dirty)
+    for _, slot in ipairs(raidSlots) do
+        slot.unit, slot.restricted = nil, nil
+        if slot.icons then for _, icon in ipairs(slot.icons) do icon:Hide() end end
+    end
+end
+
+function Compass:DiagnoseRaidBuffs(report)
+    if not buffEvents or not buffEvents:IsEventRegistered("UNIT_AURA") then return end
+    local visible, shown, restricted = 0, 0, 0
+    for _, slot in ipairs(raidSlots) do
+        if RaidUnit(_G[slot.name]) then
+            visible = visible + 1
+            if slot.textures and next(slot.textures) then shown = shown + 1 end
+            if slot.restricted then restricted = restricted + 1 end
+        end
+    end
+    report(("Raid frames %d / with my buffs %d / restricted scans %d"):format(visible, shown, restricted))
+end
+
+local raidElapsed = 0
+local function TickRaidBuffs(_, delta)
+    raidElapsed = raidElapsed + delta
+    if raidElapsed < .25 then return end
+    raidElapsed = 0
+    UpdateRaidBuffs(false)
+end
+
+local function RaidChanged(self, event, unit)
+    if event == "UNIT_AURA" then
+        unit = ReadText(unit)
+        if unit then dirty[unit] = true end
+        return
+    end
+    if event == "SPELLS_CHANGED" then IndexBuffs() end
+    local raid = IsInRaid()
+    if isSecret(raid) or not raid then StopRaidBuffs() return end
+    self:RegisterEvent("UNIT_AURA")
+    self:SetScript("OnUpdate", TickRaidBuffs)
+    UpdateRaidBuffs(true)
+end
+
+local function RefreshRaidBuffs()
+    local _, class = UnitClass("player")
+    if not settings or settings.raidBlessings == false or not raidBuffs[ReadText(class)]
+        or not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then
+        if buffEvents then
+            buffEvents:UnregisterAllEvents()
+            StopRaidBuffs()
+        end
+        return
+    end
+    if not buffEvents then
+        InitRaidBuffs(class)
+        buffEvents = CreateFrame("Frame")
+        buffEvents:SetScript("OnEvent", RaidChanged)
+    end
+    buffEvents:RegisterEvent("GROUP_ROSTER_UPDATE")
+    buffEvents:RegisterEvent("SPELLS_CHANGED")
+    buffEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
+    buffEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+    RaidChanged(buffEvents)
+end
+
 function Compass:RefreshTheme()
+    RefreshRaidBuffs()
     if not layout or not settings or settings.partyCompassEnabled == false then
         CancelDrag()
         for _, tab in ipairs(tabs) do tab:Hide() end
         members = {}
+        distanceHidden, missingSince = false, nil
         PositionHonor(0)
         if events then
             events:UnregisterAllEvents()

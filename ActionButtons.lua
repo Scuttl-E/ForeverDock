@@ -67,7 +67,7 @@ end
 
 local function FontDefinition(object)
     local font, size, flags = object:GetFont()
-    return { font = font, size = size, flags = flags or "" }
+    return { font = Dock.Fonts.Face("actions",font), size = Dock.Fonts.Size(size, "actions"), flags = Dock.Fonts.Flags("actions", flags) }
 end
 
 local function ButtonConfig(row, command)
@@ -199,6 +199,26 @@ local function AnchorHeader(row, holder, number)
     end
 end
 
+-- LAB config owns the keybind, stack and macro labels. Its separate cooldown
+-- widgets may only exist after assignment. Keep their native countdown sizes.
+local function StyleCountdown(cooldown)
+    if cooldown and cooldown.GetCountdownFontString then
+        Dock.Fonts.Style(cooldown:GetCountdownFontString(), "actions", true)
+    end
+end
+
+function ActionButtons:InspectFonts(number, label, inspect)
+    local row = rows[number]
+    local button = row and row.count > 0 and row.buttons[1]
+    if not button then return end
+    inspect(label .. " key", "actions", button.HotKey)
+    inspect(label .. " count", "actions", button.Count)
+    inspect(label .. " macro", "actions", button.Name)
+    if button.cooldown and button.cooldown.GetCountdownFontString then
+        inspect(label .. " timer", "actions", button.cooldown:GetCountdownFontString())
+    end
+end
+
 function ActionButtons:Place(holder, number, rect)
     local row = rows[number]
     if not row or not library then return nil, "The action button library or row is unavailable." end
@@ -234,6 +254,12 @@ function ActionButtons:Place(holder, number, rect)
                 button:SetState(0, "action", slot)
             end
         end
+        Dock.Fonts.Shadow(button.HotKey, "actions")
+        Dock.Fonts.Shadow(button.Count, "actions")
+        Dock.Fonts.Shadow(button.Name, "actions")
+        StyleCountdown(button.cooldown)
+        StyleCountdown(button.chargeCooldown)
+        StyleCountdown(button.lossOfControlCooldown)
         local scale = rect.buttonSize / button:GetWidth()
         local position = rect.positions and rect.positions[index]
         local x = position and position.x or (index - 1) * (rect.buttonSize + rect.gap)

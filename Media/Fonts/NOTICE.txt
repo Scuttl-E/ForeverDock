@@ -1,0 +1,10 @@
+Dock Extended (displayed as Cabin Extended) combines Cabin Regular with
+additional Greek and Cyrillic outlines from Noto Sans Regular scaled to
+the Cabin cap height. This modified font is distributed under the SIL
+Open Font License 1.1. See Cabin-OFL.txt and NotoSans-OFL.txt.
+
+Copyright 2018 The Cabin Project Authors (https://github.com/impallari/Cabin.git)
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+
+The original Cabin, Noto Sans and Roboto fonts are included separately
+with their respective copyright notices and OFL licences.

@@ -8,7 +8,7 @@ local function readable(t)
 end
 
 local function font(parent)
-    local text = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local text = Dock.Fonts.Text("meter", parent, nil, "OVERLAY", "GameFontNormal")
     text:SetWordWrap(false)
     text:SetTextColor(1, 0.94, 0.85)
     return text
@@ -46,13 +46,13 @@ end
 local probe, face
 local widths = {}
 local function measure(size)
-    if face ~= STANDARD_TEXT_FONT then face, widths = STANDARD_TEXT_FONT, {} end
+    if face ~= Dock.Fonts.Face("meter") then face, widths = Dock.Fonts.Face("meter"), {} end
     if widths[size] then return widths[size] end
     if not probe then
         probe = font(Dock.Canvas)
         probe:Hide()
     end
-    probe:SetFont(face,size,"")
+    probe:SetFont(face,size,Dock.Fonts.Flags("meter"))
     local function width(text)
         probe:SetText(text)
         return math.ceil(probe:GetUnboundedStringWidth())
@@ -91,10 +91,10 @@ local function layoutRow(bar, p, i)
     bar:ClearAllPoints()
     bar:SetPoint("TOPLEFT", 3, -p.header - 3 - (i-1)*(p.row+p.gap))
     bar:SetSize(p.width-6, p.row)
-    local ranks = measure(p.names)
+    local ranks = measure(Dock.Fonts.Size(p.names,"meter"))
     local rankWidth = bar:GetParent().twoDigits and ranks.pair or ranks.single
     bar.rank:SetShown(p.rank)
-    bar.rank:SetFont(STANDARD_TEXT_FONT,p.names,"")
+    bar.rank:SetFont(Dock.Fonts.Face("meter"),Dock.Fonts.Size(p.names,"meter"),Dock.Fonts.Flags("meter"))
     bar.rank:SetJustifyH("LEFT")
     bar.rankWidth = rankWidth
     bar.rank:SetWidth(rankWidth)
@@ -109,8 +109,8 @@ local function layoutRow(bar, p, i)
     local gap = p.width < 220 and 2 or 3
     local rateGap = rate and 1 or gap
     local spacing = gap + (rate and rateGap or 0) + (p.percent and gap or 0)
-    local budget = math.max(1,available - math.min(available*.3,4*p.names) - spacing)
-    local size = p.values
+    local budget = math.max(1,available - math.min(available*.3,4*Dock.Fonts.Size(p.names,"meter")) - spacing)
+    local size = math.floor(Dock.Fonts.Size(p.values,"meter")+.5)
     local widthsForSize, totalWidth, needed
     repeat
         widthsForSize = measure(size)
@@ -127,7 +127,7 @@ local function layoutRow(bar, p, i)
         text:ClearAllPoints()
         text:SetPoint("RIGHT",bar,"RIGHT",-right,0)
         text:SetJustifyH("RIGHT")
-        text:SetFont(STANDARD_TEXT_FONT,size,"")
+        text:SetFont(Dock.Fonts.Face("meter"),size,Dock.Fonts.Flags("meter"))
         -- A label holding combat data can return a secret width even after SetWidth.
         local columnWidth = math.floor(width*scale)
         text:SetWidth(columnWidth)
@@ -138,7 +138,7 @@ local function layoutRow(bar, p, i)
     bar.fullSize = math.max(8,math.floor(size*widthsForSize.percent/widthsForSize.full))
     column(bar.valueText,true,totalWidth,rateGap)
     column(bar.rateText,rate,widthsForSize.rate)
-    bar.nameText:SetFont(STANDARD_TEXT_FONT,p.names,"")
+    Dock.Fonts.Multilingual(bar.nameText, Dock.Fonts.Face("meter"), Dock.Fonts.Size(p.names,"meter"))
     bar.nameText:SetJustifyH("LEFT")
     bar.nameEnd = p.width-6-right
     placeName(bar,p,p.icons and bar.icon:IsShown() or false)
@@ -206,7 +206,7 @@ local function drawRow(bar, p, s, source, index)
             local full = percent >= 100
             if full ~= bar.fullPercent then
                 bar.fullPercent = full
-                bar.percentText:SetFont(STANDARD_TEXT_FONT,full and bar.fullSize or bar.percentSize,"")
+                bar.percentText:SetFont(Dock.Fonts.Face("meter"),full and bar.fullSize or bar.percentSize,Dock.Fonts.Flags("meter"))
             end
             bar.percentText:SetText(percent.."%")
         else
@@ -268,12 +268,13 @@ local function newDetails(f)
     panel:SetFrameLevel(f:GetFrameLevel()+6)
     Dock.Theme.PaintMeterWindow(panel)
     panel.title, panel.page = font(panel), font(panel)
+    Dock.Fonts.Multilingual(panel.title, Dock.Fonts.Face("meter"), select(2, panel.title:GetFont()))
     panel.title:SetPoint("TOPLEFT",9,-8)
     panel.title:SetWidth(174)
     panel.title:SetJustifyH("LEFT")
     panel.page:SetPoint("TOPRIGHT",-34,-8)
-    panel.page:SetFont(STANDARD_TEXT_FONT,10,"")
-    local close = Dock.Theme.MenuButton(panel,"quiet")
+    panel.page:SetFont(Dock.Fonts.Face("meter"),10,Dock.Fonts.Flags("meter"))
+    local close = Dock.Theme.MenuButton(panel,"quiet","meter")
     close:SetPoint("TOPRIGHT",-5,-5)
     close:SetSize(22,20)
     close:SetText("X")
@@ -281,11 +282,11 @@ local function newDetails(f)
     panel.rows = {}
     for i=1,10 do
         local name, value = font(panel), font(panel)
-        name:SetFont(STANDARD_TEXT_FONT,12,"")
+        Dock.Fonts.Multilingual(name, Dock.Fonts.Face("meter"), 12)
         name:SetPoint("TOPLEFT",9,-30-(i-1)*19)
         name:SetWidth(158)
         name:SetJustifyH("LEFT")
-        value:SetFont(STANDARD_TEXT_FONT,12,"")
+        value:SetFont(Dock.Fonts.Face("meter"),12,Dock.Fonts.Flags("meter"))
         value:SetPoint("TOPRIGHT",-9,-30-(i-1)*19)
         panel.rows[i] = {name=name,value=value}
     end
@@ -415,7 +416,7 @@ end
 
 local function refreshHeader(f)
     local p = f.config
-    local compact = p.width < 255 or p.title > 16
+    local compact = p.width < 255 or Dock.Fonts.Size(p.title,"meter") > 16
     local metric = metricFor(p)
     local tiny = p.width < 200
     f.metric:SetText(tiny and metric[3]:sub(1,3) or metric[compact and 3 or 2])
@@ -457,7 +458,7 @@ local function addHistory(f, root)
 end
 
 local function headerControl(f, click)
-    local button = Dock.Theme.MenuButton(f, "quiet")
+    local button = Dock.Theme.MenuButton(f, "quiet", "meter")
     button:SetScript("OnClick", click)
     return button
 end
@@ -629,7 +630,7 @@ local function apply(f, p)
     f:SetWidth(p.width)
     f:ClearAllPoints()
     f:SetPoint("TOPLEFT", Dock.Canvas, "TOPLEFT", p.x*100/p.scale, p.y*100/p.scale)
-    p.header = math.max(24,p.title+10)
+    p.header = math.max(24,Dock.Fonts.Size(p.title,"meter")+10)
     f.head:SetHeight(p.header)
     stylePlate(f.head,p.tint,p.border)
     stylePlate(f.bg,p.background,p.border)
@@ -639,10 +640,10 @@ local function apply(f, p)
     for _, b in ipairs({f.metric,f.segment,f.gear,f.edit,f.fold}) do b:ClearAllPoints() end
     f.metric:SetPoint("TOPLEFT",4,-3)
     f.metric:SetSize(metricWidth,h)
-    f.metric:GetFontString():SetFont(STANDARD_TEXT_FONT, math.min(p.title,metricWidth/(p.width < 200 and 3.2 or p.width < 255 and 4.6 or 7.5)), "")
+    f.metric:GetFontString():SetFont(Dock.Fonts.Face("meter"), math.min(Dock.Fonts.Size(p.title,"meter"),metricWidth/(p.width < 200 and 3.2 or p.width < 255 and 4.6 or 7.5)),Dock.Fonts.Flags("meter"))
     f.segment:SetPoint("LEFT",f.metric,"RIGHT",2,0)
     f.segment:SetSize(segmentWidth,h)
-    f.segment:GetFontString():SetFont(STANDARD_TEXT_FONT,math.min(12,p.title),"")
+    f.segment:GetFontString():SetFont(Dock.Fonts.Face("meter"),math.min(12,Dock.Fonts.Size(p.title,"meter")),Dock.Fonts.Flags("meter"))
     f.gear:SetPoint("LEFT",f.segment,"RIGHT",2,0)
     f.gear:SetSize(20,h)
     f.edit:SetPoint("LEFT",f.gear,"RIGHT",2,0)
@@ -673,6 +674,11 @@ local function apply(f, p)
 end
 
 local live, preview
+function Meter:NameLabel()
+    local row = live and live.config and live.rows and live.rows[1]
+    return row and row.nameText
+end
+
 function Meter:Bind(profile, enabled)
     local p = profile and profile.meterDisplay
     if not (enabled and p and p.enabled) then

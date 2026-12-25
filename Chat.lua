@@ -207,7 +207,14 @@ function Chat:AdjustMessageFontSize(step)
         SlashCmdList.Chattynator("config message_font_size " .. size)
     else
         for _, frame in ipairs(GENERAL_CHAT_DOCK.DOCKED_CHAT_FRAMES or { original.frame }) do
-            if not frame.isTemporary then FCF_SetChatWindowFontSize(nil, frame, size) end
+            if not frame.isTemporary then
+                FCF_SetChatWindowFontSize(nil, frame, size)
+                local window = original.native and original.native.windows[frame]
+                if window and window.originalFont then
+                    window.originalFont[2] = size
+                    frame:SetFont(Dock.Fonts.Face("chat", window.originalFont[1]), size, Dock.Fonts.Flags("chat", window.originalFont[3]))
+                end
+            end
         end
     end
     Dock.Options:Refresh(settings)
@@ -1084,6 +1091,8 @@ local function SizeNativeInput(window, extraHeight)
 end
 
 local function StyleDockedWindow(frame, window)
+    window.originalFont = Dock.Fonts.Style(frame, "chat")
+    window.inputFont = Dock.Fonts.Style(window.input, "chat")
     window.stockTextures, window.stockAlpha = {}, {}
     -- Blizzard anchors the newest line at the frame's bottom edge. Extend only
     -- the font clipping area so the descenders clear that edge.
@@ -1112,6 +1121,7 @@ local function StyleDockedWindow(frame, window)
             end
             window.tabBacking = ShowTabBacking(tab)
             window.tab, window.tabAlpha = tab, tab:GetAlpha()
+            window.tabFont = Dock.Fonts.Style(tab.Text, "chat", true)
             styledTabs[tab] = window
             if not hookedTabs[tab] then
                 hooksecurefunc(tab, "SetAlpha", KeepTabReadable)
@@ -1151,6 +1161,9 @@ local function FitCombatLogHeader(frame, window, state, geometryChanged)
 end
 
 local function RestoreDockedWindow(frame, window)
+    if window.tabFont then Dock.Fonts.Restore(window.tab.Text, window.tabFont) end
+    if window.originalFont then Dock.Fonts.Restore(frame, window.originalFont) end
+    if window.inputFont then Dock.Fonts.Restore(window.input, window.inputFont) end
     Dock.ChatDestination:Detach(window.input)
     if window.tabBacking then window.tabBacking:Hide() end
     if window.combatHeader then RestorePoints(window.combatHeader, window.combatHeaderPoints) end
@@ -1231,23 +1244,97 @@ local function AlignNativeTabs(state)
     end
 end
 
+local function SafeTabValue(value)
+    return not isSecret(value) and type(value) == "number"
+end
+
+-- Blizzard budgets at least 60 units per dynamic tab, even when its label
+-- only needs 40. Crossing that threshold can turn two short tabs into one
+-- visible double-width slot. Only reclaim the row if every ordinary tab fits.
+local function RecoverNativeTabSpace(state)
+    local dock = state.tabs
+    local scroll, overflow, hint = dock.scrollFrame, dock.overflowButton, dock.RightTabHint
+    if not (scroll and overflow and hint and overflow.list and dock.DOCKED_CHAT_FRAMES)
+        or not InputUtil or not InputUtil.IsGamepadUIEnabled or InputUtil.IsGamepadUIEnabled() then return end
+
+    local dockRight, scrollLeft = dock:GetRight(), scroll:GetLeft()
+    local dockScale, scrollScale = dock:GetEffectiveScale(), scroll:GetEffectiveScale()
+    local oldWidth = scroll:GetWidth()
+    if not (SafeTabValue(dockRight) and SafeTabValue(scrollLeft)
+        and SafeTabValue(dockScale) and SafeTabValue(scrollScale) and scrollScale > 0
+        and SafeTabValue(oldWidth) and oldWidth > 0) then return end
+    local available = dockRight * dockScale / scrollScale - scrollLeft
+    local entries, needed = {}, 0
+    for _, frame in ipairs(dock.DOCKED_CHAT_FRAMES) do
+        if isSecret(frame.isStaticDocked) or isSecret(frame.isTemporary) then return end
+        if not frame.isStaticDocked then
+            -- Do not measure private whisper titles, temporary or protected tabs.
+            local window = state.windows[frame]
+            local tab = window and window.tab
+            if frame.isTemporary or not tab or not tab.Text or not tab.Left or not tab.Right
+                or (tab.IsForbidden and tab:IsForbidden()) or tab:IsProtected() then return end
+            local target, kind = frame.chatTarget, frame.chatType
+            if isSecret(target) or isSecret(kind)
+                or (target and (kind == "WHISPER" or kind == "BN_WHISPER")) then return end
+            local label = tab.Text:GetText()
+            if isSecret(label) or type(label) ~= "string" or label == "" then return end
+            local textWidth = tab.Text:GetUnboundedStringWidth()
+            local left, right = tab.Left:GetWidth(), tab.Right:GetWidth()
+            local padding, scale = tab.sizePadding, tab:GetEffectiveScale()
+            if isSecret(padding) then return end
+            padding = padding or 0
+            if not (SafeTabValue(textWidth) and SafeTabValue(left) and SafeTabValue(right)
+                and SafeTabValue(padding) and SafeTabValue(scale) and math.abs(scale - scrollScale) < 0.001) then return end
+            -- Match PanelTemplates_TabResize's sides padding and minimum width.
+            local width = math.ceil(math.max(textWidth + 20 + padding, left + right))
+            needed = needed + width + (#entries > 0 and 1 or 0)
+            entries[#entries + 1] = { tab = tab, width = width, padding = padding }
+        end
+    end
+    if #entries == 0 or needed > available - 1 then return end
+
+    for _, entry in ipairs(entries) do
+        PanelTemplates_TabResize(entry.tab, entry.padding, entry.width)
+    end
+    -- Mirror Blizzard's non-overflow branch and keep all dynamic indices visible
+    -- to its scroll/drag calculations, including an in-progress native resize.
+    scroll:SetPoint("BOTTOMRIGHT")
+    scroll.dynTabSize = math.min(oldWidth, available) / (#entries + 0.01)
+    scroll:SetScript("OnUpdate", nil)
+    scroll:SetHorizontalScroll(0)
+    overflow.list:Hide()
+    overflow:Hide()
+    hint:ClearAllPoints()
+    hint:SetPoint("BOTTOMLEFT", entries[#entries].tab, "BOTTOMRIGHT", 1, 0)
+end
+
 local function FitNativeTabLabels(state)
+    if InCombatLockdown() then return end
     local overflow = state.tabs.overflowButton
-    if not (PanelTemplates_TabResize and overflow) or overflow:IsShown() then return end
+    if not (PanelTemplates_TabResize and overflow) then return end
+    local shown = overflow:IsShown()
+    if isSecret(shown) then return end
+    if shown then
+        return RecoverNativeTabSpace(state)
+    end
 
     -- Keep native widths when the dock needs its equal-width scrolling slots.
     for frame, window in pairs(state.windows) do
         local tab = window.tab
-        if tab and tab.Text and not frame.isStaticDocked and not frame.isTemporary then
+        if tab and tab.Text and not tab:IsProtected()
+            and not isSecret(frame.isStaticDocked) and not isSecret(frame.isTemporary)
+            and not frame.isStaticDocked and not frame.isTemporary then
             local label = tab.Text:GetText()
-            if (not issecretvalue or not issecretvalue(label)) and type(label) == "string" and label ~= "" then
-                PanelTemplates_TabResize(tab, tab.sizePadding or 0, nil, nil, tab:GetWidth())
+            local width, padding = tab:GetWidth(), tab.sizePadding
+            if not isSecret(label) and type(label) == "string" and label ~= ""
+                and SafeTabValue(width) and not isSecret(padding) then
+                PanelTemplates_TabResize(tab, padding or 0, nil, nil, width)
             end
         end
     end
 end
 
-local function RefreshDockedWindows(geometryChanged)
+local function RefreshDockedWindows(geometryChanged, nativeLayout)
     local state = original and original.native
     if not state or not state.rect then return end
     AlignNativeTabs(state)
@@ -1308,7 +1395,7 @@ local function RefreshDockedWindows(geometryChanged)
     end
 
     UpdateTabAppearance(state, selected)
-    FitNativeTabLabels(state)
+    if nativeLayout then FitNativeTabLabels(state) end
     local moved, reason = RefreshNativeContent(state)
     if not moved then return nil, reason end
     if geometryChanged or membershipChanged then SetNativeChatAppearance(state.rect, state.tabs) end
@@ -1495,6 +1582,17 @@ local function PlaceNativeChat(saved, rect)
         Chat:RefreshWindowSkin()
         Dock.Appearance:SetGroup("chatControls", rect, { newTabButton, menu, compactToggle, state.social }, ChatMenuIsOpen)
         FCFDock_OnPrimarySizeChanged(tabs)
+        local overflow = tabs.overflowButton
+        if overflow then
+            state.overflowLevel = state.overflowLevel or overflow:GetFrameLevel()
+            state.overflowStrata = state.overflowStrata or overflow:GetFrameStrata()
+            overflow:SetFrameStrata("HIGH")
+            local level = math.max(menu:GetFrameLevel(), compactToggle:GetFrameLevel(), newTabButton:GetFrameLevel())
+            for _, window in pairs(state.windows) do
+                if window.tab then level = math.max(level, window.tab:GetFrameLevel()) end
+            end
+            overflow:SetFrameLevel(math.max(state.overflowLevel, level + 2))
+        end
     end
     return moved, reason
 end
@@ -1525,6 +1623,10 @@ local function RestoreNativeChat(state)
         state.social:SetToastDirection(state.toastDirection)
         RestorePoints(state.social, state.socialPoints)
         state.alerts:UpdateAnchors()
+    end
+    if state.overflowLevel and state.tabs.overflowButton then
+        state.tabs.overflowButton:SetFrameStrata(state.overflowStrata)
+        state.tabs.overflowButton:SetFrameLevel(state.overflowLevel)
     end
     RestorePoints(state.tabs, state.tabPoints)
     local align = state.tabAlignment
@@ -1575,7 +1677,7 @@ function Chat:Apply(layout)
         hooksecurefunc("FCFDock_UpdateTabs", function(dock)
             if original and not original.editBox and dock == GENERAL_CHAT_DOCK then
                 RefreshNativeUnread(dock)
-                RefreshDockedWindows()
+                RefreshDockedWindows(nil, true)
                 if original.native and (Dock.Layout.ImmersiveActive(settings) or Chat:GetIdleMode() ~= "full")
                     and Chat:CanUseCompactChat() then
                     original.native.compactInputDirty = true

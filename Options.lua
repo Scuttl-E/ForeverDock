@@ -15,7 +15,7 @@ local centerMode, classControlsMode, classControlsHint
 local partyCompassToggle, partyArrowColours, partyNameLength, partyBadgeSize
 local wholeOpacity, partOpacity, refreshDockedSection
 local sections = {
-    { "Getting started", { "quick", "Quick setup" }, { "profiles", "Profiles" } },
+    { "Getting started", { "quick", "Quick setup" }, { "appearance", "Appearance" }, { "profiles", "Profiles" } },
     { "Dock", { "center", "Centre dock" }, { "immersive", "Immersive Mode" },
         { "assign", "Bar assignments" }, { "class", "Class controls" } },
     { "Combat", { "combat", "Situational layouts" }, { "units", "Unit frames" }, { "timers", "Cooldowns & timers" }, { "party", "Party tracker" } },
@@ -75,7 +75,7 @@ local function Place(control, parent, x, y, width, height)
 end
 
 local function Label(parent, text, x, y, width, font, justify)
-    local label = parent:CreateFontString(nil, "ARTWORK", font or "GameFontHighlightSmall")
+    local label = Dock.Fonts.Text("menu", parent, nil, "ARTWORK", font or "GameFontHighlightSmall")
     Place(label, parent, x, y, width, 20)
     label:SetJustifyH(justify or "LEFT")
     Dock.Theme.Color(label, "SetTextColor", font and "highlight" or "text", unpack(font and gold or ivory))
@@ -152,6 +152,7 @@ function UI.Counter(parent, x, y, width, adjust)
     Place(box, parent, x + edge, y, width - edge * 2, 22)
     box:SetAutoFocus(false)
     box:SetFontObject(GameFontHighlightSmall)
+    Dock.Fonts.Style(box, "menu")
     box:SetJustifyH("CENTER")
     box:SetMaxLetters(16)
     local c = { value = box }
@@ -470,6 +471,7 @@ local function SetPage(page)
         section.marker:SetShown(key == page)
         section.tab.selection:SetShown(key == page)
     end
+    if page == "appearance" then Options.RefreshFonts() else Options.RefreshFontButton() end
     if page == "center" then refreshDockedSection() end
     if page == "chat" then Options:RefreshChatTabChoices() end
     if page == "units" or page == "combat" or page == "timers" or page == "profiles" then Options:Refresh(settings) end
@@ -677,22 +679,272 @@ local function AddDockMode(page, y)
     end)
 end
 
+-- Style ordinary choices separately from the individual typeface samples.
+local function MenuRadio(root, label, selected, choose, id)
+    local entry = root:CreateRadio(label, selected, choose, id)
+    entry:AddInitializer(function(button)
+        if button.fontString then
+            button.fontString:SetFontObject(Dock.Fonts.Button("menu", "GameFontHighlight"))
+        end
+    end)
+end
+
 local function ThemeDropdown(page, x, y, width)
     local picker = CreateFrame("DropdownButton", nil, page, "WowStyle1DropdownTemplate")
+    Dock.Fonts.Style(picker.Text, "menu")
     Place(picker, page, x, y, width, 22)
     picker:SetupMenu(function(_, description)
         local function IsSelected(id) return settings.theme == id end
         local function Select(id) Dock:SetTheme(id) end
         for _, choice in ipairs(Dock.Theme.Choices) do
-            description:CreateRadio(choice.label, IsSelected, Select, choice.id)
+            MenuRadio(description, choice.label, IsSelected, Select, choice.id)
         end
     end)
     return picker
 end
 
+function Options.BuildFonts(page)
+    local fonts, controls = Dock.Fonts, {}
+    -- Each menu row gets its own face without changing shared Blizzard fonts.
+    local choices = {}
+    for _, item in ipairs(fonts.list) do
+        local font = CreateFont("ForeverDockPicker" .. item[1])
+        font:SetFontObject(GameFontHighlight)
+        font:SetFont(fonts.Face("primary", STANDARD_TEXT_FONT, {primary=item[1]}), 14, "")
+        choices[item[1]] = font
+    end
+    local help = {
+        theme="Changes the artwork and colours of the dock and themed windows.",
+        primary="Default typeface for ForeverDock. Component choices below can override it.",
+        scale="Scales ForeverDock text relative to each component's own size. Does not resize Blizzard windows.",
+        share="Makes bundled fonts available to compatible addons. Choose the font in each addon's own settings.",
+        dock="Text on the centre dock, including the character name and resource bars.",
+        actions="Keybinds, stack counts, macro names and cooldown numbers on docked, offensive and support bars. Also covers ForeverDock swing timers.",
+        frames="Names on ForeverDock player, target and pet frames. Blizzard frames have a separate setting below.",
+        chat="ForeverDock chat tabs, feed and managed chat windows. External chat addons control their own messages.",
+        tips="Tooltip cards drawn by ForeverDock. Original game tooltips have a separate setting below.",
+        tracker="The small quest panel on the dock. The expanded objective list is separate.",
+        meter="Names, figures and headings on the ForeverDock damage meter.",
+        party="Party members shown along the dock, separate from Blizzard party frames.",
+        menu="ForeverDock options, buttons and menu labels.",
+        ui="Main font for Blizzard windows. The settings below follow this choice unless you override them. Game leaves the existing font alone.",
+        units="Blizzard player, target, focus and pet names and shared health and power text. Does not style floating nameplates.",
+        plates="Names and cast text attached to Blizzard health bars above units.",
+        world="Names floating above characters and creatures without a health bar. You may need to log out and back in.",
+        combat="Damage and healing numbers that float over the world.",
+        objective="The expanded list of tracked quests and objectives. The dock quest panel is separate.",
+        quests="Quest titles, descriptions, dialogue and reward text using Blizzard quest fonts.",
+        nativeTips="Shared Blizzard tooltip titles and body text. Does not replace custom addon tooltips.",
+        nativeChat="Blizzard chat font templates. Dock chat settings and individual chat windows can override them.",
+        nativeBars="Shared Blizzard number fonts used for quantities and keybinds. Use Action bars & timers for ForeverDock bars.",
+        zone="Large area names displayed when entering a zone or subzone.",
+        books="Blizzard book, letter and invoice text.",
+    }
+    local owners = {}
+    local function hint(control, key, title)
+        control:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(title)
+            GameTooltip:AddLine(help[key], 1, 1, 1, true)
+            if owners[key] then
+                GameTooltip:AddLine("Change this font in " .. owners[key] .. ".", 1, .8, .4, true)
+            end
+            GameTooltip:Show()
+        end)
+        control:HookScript("OnLeave", function(self)
+            if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
+    end
+    local function field(parent, key, title, y, width)
+        Label(parent, title, 14, y, width)
+        local hit = CreateFrame("Frame", nil, parent)
+        Place(hit, parent, 14, y, width, 21)
+        hit:EnableMouse(true)
+        hint(hit, key, title)
+    end
+    local area = "primary"
+    local function setting(key)
+        if key == "Scale" and area == "primary" then return "scale" end
+        if key == "Scale" or key == "Outline" or key == "Shadow" then return area .. key end
+        return key
+    end
+    local refresh
+    local function set(key, value)
+        if InCombatLockdown() then return end
+        settings.fonts = settings.fonts or {}
+        if key == "area" then
+            area = value
+        elseif value == "inherit" then
+            settings.fonts[setting(key)] = nil
+        else
+            settings.fonts[setting(key)] = value
+        end
+        refresh()
+    end
+    local function picker(page, key, label, y, default, items)
+        field(page, key, label, y, 175)
+        local menu = CreateFrame("DropdownButton", nil, page, "WowStyle1DropdownTemplate")
+        Dock.Fonts.Style(menu.Text, "menu")
+        Place(menu, page, 190, y, 232, 22)
+        hint(menu, key, label)
+        local gameLabel, gameFont
+        if not items then
+            local path, title = fonts.GameChoice(key)
+            gameLabel = title
+            gameFont = CreateFont("ForeverDockGamePicker" .. key)
+            gameFont:SetFontObject(GameFontHighlight)
+            if path then
+                local ok, applied = pcall(gameFont.SetFont, gameFont, path, 14, "")
+                if not ok or applied == false then
+                    gameFont:SetFontObject(GameFontHighlight)
+                    gameLabel = "Game (native font)"
+                end
+            end
+        end
+        menu:SetupMenu(function(_, root)
+            local function selected(id)
+                if key == "area" then return area == id end
+                local fallback = setting(key) == "scale" and 100 or default
+                return ((settings.fonts or {})[setting(key)] or fallback) == id
+            end
+            local function choose(id) set(key, id) end
+            if items then
+                for _, item in ipairs(items) do
+                    if not (key == "area" and owners[item[1]]) and not (setting(key) == "scale" and item[1] == "inherit") then
+                        MenuRadio(root, item[2], selected, choose, item[1])
+                    end
+                end
+            else
+                if default == "interface" then
+                    MenuRadio(root, "Use general interface", selected, choose, "interface")
+                end
+                if key ~= "primary" then
+                    MenuRadio(root, default == "match" and "Use primary font" or "Match ForeverDock", selected, choose, "match")
+                end
+                local function sample(title, id, font)
+                    local entry = root:CreateRadio(title, selected, choose, id)
+                    entry:AddInitializer(function(button)
+                        if button.fontString then button.fontString:SetFontObject(font) end
+                    end)
+                end
+                sample(gameLabel, "default", gameFont)
+                for _, item in ipairs(fonts.list) do sample(item[2], item[1], choices[item[1]]) end
+            end
+        end)
+        controls[key] = menu
+    end
+    field(page, "theme", "Theme", 44, 160)
+    themePicker = ThemeDropdown(page, 190, 44, 232)
+    hint(themePicker, "theme", "Theme")
+    picker(page, "primary", "Primary font", 74, "DockExtended")
+    local sizes = {}
+    for n=85,115,5 do sizes[#sizes+1] = {n, n .. "%"} end
+    picker(page, "scale", "Dock text size", 104, 100, sizes)
+    field(page, "share", "Share fonts with other addons", 138, 314)
+    local share = Switch(page, 364, 136, function() set("share", (settings.fonts or {}).share == false) end)
+    hint(share, "share", "Share fonts with other addons")
+    Divider(page, 169)
+    local expanded = false
+    local toggle = Button(page, "", 14, 179, 408, function()
+        expanded = not expanded
+        refresh()
+        UpdatePanelSize()
+    end)
+    local rows = CreateFrame("Frame", nil, page)
+    Place(rows, page, 0, 208, 436, 270)
+    local components = {
+        {"dock","Centre dock"}, {"actions","Action bars & timers"}, {"frames","Dock unit frames"},
+        {"chat","Chat"}, {"tips","Tooltip cards"}, {"tracker","Dock quest tracker"},
+        {"meter","Damage meter"}, {"party","Party tracker"}, {"menu","Menus"},
+    }
+    for i, item in ipairs(components) do picker(rows,item[1],item[2],(i-1)*30,"match") end
+    local wow = CreateFrame("Frame", nil, page)
+    Label(wow, "World of Warcraft", 14, 4, 408, "GameFontNormal")
+    Label(wow, "Choose a general font, then override individual areas if needed. Game leaves existing fonts in place.", 14, 27, 408):SetHeight(40)
+    local categories = {
+        {"ui","General interface"}, {"units","Blizzard unit frames"}, {"plates","Nameplates"},
+        {"world","Overhead world names"}, {"combat","Floating combat text"},
+        {"objective","Objective tracker"}, {"quests","Quest log & dialogue"},
+        {"nativeTips","Blizzard tooltips"}, {"nativeChat","Blizzard chat"},
+        {"nativeBars","Blizzard bar numbers"}, {"zone","Zone names"}, {"books","Books & mail"},
+    }
+    local managed = {}
+    for i, item in ipairs(categories) do
+        local key, title, y = item[1], item[2], 72+(i-1)*30
+        picker(wow, key, title, y, key == "ui" and "default" or "interface")
+        managed[key] = Label(wow, "", 190, y, 232)
+    end
+    local effectsY = 76 + #categories * 30
+    Divider(wow, effectsY)
+    Label(wow, "Text size and effects", 14, effectsY + 10, 408, "GameFontNormal")
+    Label(wow, "Choose an area to edit. Blizzard effects apply only where a custom font is active.", 14, effectsY + 32, 408):SetHeight(36)
+    local areas = {{"primary","All dock text"}}
+    for _, item in ipairs(components) do areas[#areas+1] = item end
+    for _, item in ipairs(categories) do
+        if item[1] ~= "world" and item[1] ~= "combat" then areas[#areas+1] = item end
+    end
+    help.area = "Select which settings to edit. All dock text and General interface set defaults for their respective groups."
+    help.Scale = "Overrides the group size. Inherit uses Dock text size or the general interface size. Some fields have fixed limits."
+    help.Outline = "Keep original preserves the normal outline for each label. Inherit follows the group setting."
+    help.Shadow = "Adds a small dark shadow for contrast. Inherit follows the group setting."
+    local scales = {{"inherit","Inherit"}}
+    for _, item in ipairs(sizes) do scales[#scales+1] = item end
+    picker(wow, "area", "Edit area", effectsY + 72, "primary", areas)
+    picker(wow, "Scale", "Text size", effectsY + 102, "inherit", scales)
+    picker(wow, "Outline", "Outline", effectsY + 132, "inherit", {
+        {"inherit","Inherit"}, {"keep","Keep original"}, {"none","None"}, {"OUTLINE","Outline"}, {"THICKOUTLINE","Thick outline"},
+    })
+    picker(wow, "Shadow", "Shadow", effectsY + 162, "inherit", {
+        {"inherit","Inherit"}, {"keep","Keep original"}, {"off","Off"}, {"on","On"},
+    })
+    local buttonsY = effectsY + 198
+    local reload = UI.primary(panel, "Apply and reload UI", windowWidth - 405, 9, 147, function()
+        if not InCombatLockdown() and fonts.Pending(settings) then (C_UI and C_UI.Reload or ReloadUI)() end
+    end)
+    Options.RefreshFontButton = function()
+        local pending = fonts.Pending(settings)
+        local combat = InCombatLockdown()
+        reload:SetShown(activePage == "appearance" or pending)
+        reload:SetEnabled(pending and not combat)
+        reload.selection:SetShown(pending and not combat)
+        reload:SetAlpha(pending and 1 or .45)
+        reload:SetText(pending and (combat and "Reload after combat" or "Apply and reload UI") or "Fonts up to date")
+    end
+    local reset = Button(wow, "Reset font choices", 14, buttonsY, 185, function()
+        if InCombatLockdown() then return end
+        settings.fonts = nil
+        refresh()
+    end)
+    refresh = function()
+        local prefs, editable = settings.fonts or {}, not InCombatLockdown()
+        for key, status in pairs(managed) do
+            if editable then owners[key] = fonts.Owner(key) end
+            local owner = owners[key]
+            status:SetShown(owner ~= nil)
+            if owner then status:SetText("Managed by " .. owner) end
+            controls[key]:SetShown(not owner)
+        end
+        if owners[area] then area = "primary" end
+        for _, menu in pairs(controls) do menu:Update() menu:SetEnabled(editable) end
+        themePicker:SetEnabled(editable)
+        share:SetEnabled(editable)
+        Dock.Theme.SetSwitch(share, prefs.share ~= false)
+        reset:SetEnabled(editable)
+        Options.RefreshFontButton()
+        rows:SetShown(expanded)
+        toggle:SetText(expanded and "Hide component fonts" or "Customise component fonts")
+        local y = expanded and 484 or 214
+        wow:ClearAllPoints()
+        Place(wow, page, 0, y, 436, buttonsY + 30)
+        pages.appearance.height = y + buttonsY + 40
+    end
+    Options.RefreshFonts = refresh
+    refresh()
+end
+
 local function BuildCenterPage(page, groups)
     Label(page, "Dock theme", 14, 43, 123)
-    themePicker = ThemeDropdown(page, 140, 42, 190)
+    UI.link(page, "Appearance & fonts", 140, 42, 190, function() SetPage("appearance") end)
     Label(page, "Also applies to windows with ForeverDock styling enabled.", 14, 70, 408)
     Divider(page, 100)
     UI.link(page, "Class controls", 14, 113, 160, function() SetPage("class") end)
@@ -892,6 +1144,7 @@ local function BuildPartyPage(page)
         { "partyShowParties", "Normal parties" }, { "partyShowDungeons", "Dungeons" },
         { "partyShowRaids", "Raids (my subgroup)" }, { "partyShowBattlegrounds", "Battlegrounds (my group)" },
         { "partyShowStatus", "Show dead / offline status" },
+        { "partyHideNoDistance", "Hide without distances" },
     }) do
         local key, y = item[1], 286 + (i - 1) * 30
         Label(page, item[2], 14, y, 188)
@@ -901,8 +1154,21 @@ local function BuildPartyPage(page)
             Options:Refresh(settings)
         end)
     end
-    Label(page, "Distance and direction depend on the data WoW makes available.", 14, 444, 408):SetHeight(34)
-    return 488
+    Label(page, "WoW can withhold distances in raids, battlegrounds and dungeons. Badges return when at least one distance is available. Turn this off to keep names and status visible.", 14, 470, 408):SetHeight(52)
+    Divider(page, 533)
+    Label(page, "Blizzard raid frames", 14, 544, 390, "GameFontNormal")
+    if not compass:HasRaidBuffs() then
+        Label(page, "No tracked individual buffs for this class. Nearby group effects are excluded.", 14, 574, 408):SetHeight(46)
+        return 630
+    end
+    Label(page, "Show my class buffs", 14, 574, 188)
+    partyControls.raidBlessings = Switch(page, 204, 574, function()
+        settings.raidBlessings = settings.raidBlessings == false
+        compass:RefreshTheme()
+        Options:Refresh(settings)
+    end)
+    Label(page, "Your buffs appear at bottom right, one position per type. Empty slots mean no visible cast from you. WoW may restrict buff data. Works with the tracker off.", 14, 605, 408):SetHeight(52)
+    return 666
 end
 
 function Options:BuildPetControls(page)
@@ -2411,10 +2677,10 @@ function Options.BuildSituationalFrameSection(parent, role)
     local hint = Label(page, "", 14, y + 25, 408)
     hint:SetHeight(30)
     local preset = FloatingDropdown(page, "Appearance preset", y + 59,
-        {"classic","compact","minimal","nameplate","custom"},
+        {"classic","compact","minimal","minimalRows","nameplate","custom"},
         function(v) return frames:Preset(settings, selected.key) == v end,
         function(v) if v ~= "custom" then set("Appearance", v) end end,
-        {classic="Classic",compact="Compact",minimal="Minimal",nameplate="Separate nameplate",custom="Custom"},
+        {classic="Classic",compact="Compact",minimal="Minimal",minimalRows="Minimal (two rows)",nameplate="Separate nameplate",custom="Custom"},
         function(v) return v ~= "custom" end)
     y = y + 90
     local body, row
@@ -2444,10 +2710,10 @@ function Options.BuildSituationalFrameSection(parent, role)
         Next()
     end
     local function Number(label, field, percent)
-        local range = frames.Ranges[field]
         Label(body, label, 14, row+1, 185)
         local counter = UI.Counter(body, 200, row, 145, function(delta) set(field, get(field)+delta) end)
         refreshers[#refreshers+1] = function(editable)
+            local range = frames:Range(settings, selected.key, field)
             UI.SetCounter(counter, get(field), range[1], range[2], percent and 5 or 10,
                 percent and "%" or (range[1] < 0 and "signed" or ""), editable)
         end
@@ -2467,8 +2733,8 @@ function Options.BuildSituationalFrameSection(parent, role)
     Toggle("Show portrait", "Portrait")
     Toggle("Mirror frame (portrait right)", "Mirror")
     Toggle("Show mana or resource", "Resource")
-    Menu("Name display", "Name", {"inside","above","hidden"},
-        {inside="Inside health bar",above="Separate bar above",hidden="Hidden"})
+    Menu("Name display", "Name", {"inside","stacked","above","hidden"},
+        {inside="Inside health bar",stacked="Two rows in health bar",above="Separate bar above",hidden="Hidden"})
     Number("Frame opacity", "Opacity", true)
     local elements, elementHeight = body, row
     local retain = CreateFrame("Frame", nil, elements)
@@ -2500,8 +2766,16 @@ function Options.BuildSituationalFrameSection(parent, role)
     local formatNames = {none="None",percent="Percentage",current="Current",both="Current / maximum"}
     Menu("Health text", "HealthText", formats, formatNames)
     Menu("Resource text", "ResourceText", formats, formatNames)
-    Menu("Text alignment", "Align", {"auto","LEFT","CENTER","RIGHT"},
+    Menu("Default / resource alignment", "Align", {"auto","LEFT","CENTER","RIGHT"},
         {auto="Match portrait side",LEFT="Left",CENTER="Centre",RIGHT="Right"})
+    local alignments = {"auto","LEFT","CENTER","RIGHT"}
+    local alignmentNames = {auto="Automatic",LEFT="Left",CENTER="Centre",RIGHT="Right"}
+    Menu("Name alignment", "NameAlign", alignments, alignmentNames)
+    Menu("Health text alignment", "HealthAlign", alignments, alignmentNames)
+    local alignmentHint = Label(body, "Automatic centres two-row text. On one row, alignment is within each text's own space.", 14, row+1, 408)
+    alignmentHint:SetHeight(30)
+    Next()
+    Next()
     Block("Buffs and debuffs")
     Toggle("Show buffs", "ShowBuffs")
     Toggle("Show debuffs", "ShowDebuffs")
@@ -2538,6 +2812,7 @@ function Options.BuildSituationalFrameSection(parent, role)
         end
         local linked = mode == "offense" or mode == "healing" or mode == "either"
         hint:SetText(mode == "off" and "Choose a visibility setting to enable this frame."
+            or (not role and Options.framePreview == selected.key) and "Drag the selected frame to edit it. The other frame is a reference only."
             or (role and linked and not frames:Follows(settings, selected, role)) and "Linked to the other layout. Switch layouts to preview this frame."
             or (mode == "either" and not settings.offenseBarEnabled and not settings.healingBarEnabled) and "Both action bars are off. Choose independent visibility or enable a bar."
             or ((mode=="offense" or mode=="healing") and not Dock.Layout.RoleEnabled(settings,mode)) and "The linked action bar is off. Enable it or choose independent visibility."
@@ -2981,7 +3256,7 @@ local function CreateCombatPreview()
         local marker = CreateFrame("Frame", nil, preview)
         local fill = marker:CreateTexture(nil, "ARTWORK")
         fill:SetAllPoints()
-        local label = marker:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        local label = Dock.Fonts.Text("menu", marker, nil, "OVERLAY", "GameFontHighlightSmall")
         label:SetPoint("CENTER")
         label:SetText(tostring(i))
         combatGrid.preview[i] = { frame = marker, fill = fill, label = label }
@@ -3305,7 +3580,7 @@ local function Build()
     panel:SetDontSavePosition(true)
 
     local title = CreateFrame("Frame", nil, panel)
-    Place(title, panel, 0, 0, windowWidth - 255, 38)
+    Place(title, panel, 0, 0, windowWidth - 410, 38)
     title:EnableMouse(true)
     title:RegisterForDrag("LeftButton")
     title:SetScript("OnDragStart", function()
@@ -3319,7 +3594,7 @@ local function Build()
         Options.SetLayoutPreview(nil)
         Dock.TimerVisibility:SetSelectedPreview(nil)
     end)
-    Label(title, "ForeverDock Options", 14, 11, 300, "GameFontNormal")
+    Label(title, "ForeverDock Options", 14, 11, windowWidth - 428, "GameFontNormal")
     UI.quiet(panel, "Reset window position", windowWidth - 250, 9, 165, function()
         settings.optionsPosition = nil
         PositionPanel(anchorRect)
@@ -3366,15 +3641,16 @@ local function Build()
                     Dock:SetComponentEnabled(key, not Dock.Layout.Managed(settings, key))
                 end)
             end
-            y = y + 24
+            y = y + 23
         end
-        y = y + 6
+        y = y + 4
     end
 
     local groups = {}
     for _, group in ipairs(Dock.Appearance.Groups) do groups[group.key] = group end
     refreshAssignments = BuildAssignments(pages.assign.frame)
     refreshQuick = BuildQuickPage(pages.quick.frame)
+    Options.BuildFonts(pages.appearance.frame)
     pages.immersive.height = BuildImmersivePage(pages.immersive.frame)
     BuildCenterPage(pages.center.frame, groups)
     BuildDockedSection(pages.center.frame)
@@ -3414,6 +3690,7 @@ end
 
 function Options:RefreshTheme()
     if themePicker then themePicker:Update() end
+    if Options.RefreshFonts then Options.RefreshFonts() end
     if quickThemePicker then quickThemePicker:Update() end
     for key, button in pairs(windowSkinToggles) do
         Dock.Theme.SetSwitch(button, Dock.WindowSkins:Wanted(key))
