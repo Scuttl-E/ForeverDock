@@ -11,7 +11,7 @@ local lastError, chatIssue, storageIssue, currentLayout
 local combatShapeFields = { count = "combatCount", rows = "combatRows", columns = "combatColumns" }
 local combatGapFields = { row = "combatRowGaps", column = "combatColumnGaps" }
 local combatOffsetFields = { y = "combatOffset", x = "combatXOffset" }
-local nativeButtonCount, maxCombatGap, maxButtonNudge = 12, 64, 32
+local nativeButtonCount, maxCombatGap, maxButtonNudge = 12, Dock.Layout.EditRange.gridGap, Dock.Layout.EditRange.buttonNudge
 local maxFloatingButtons = Dock.Layout.MaxFloatingButtons
 local storageCandidates = { 4, 5, 2, 3, 6, 7, 8 }
 local extensionEdges = { left = true, right = true, top = true, bottom = true }
@@ -362,7 +362,7 @@ local function Restore()
     applied, currentLayout = false, nil
     Dock.Options:Close()
     local issues = {}
-    for _, name in ipairs({ "LootRolls", "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "SituationalFrames", "Bars", "CombatRows" }) do
+    for _, name in ipairs({ "FlagCarriers", "LootRolls", "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "SituationalFrames", "Bars", "CombatRows" }) do
         local module = Dock[name]
         if module then
             local ok, restored, reason = pcall(module.Relinquish, module)
@@ -443,6 +443,7 @@ local function Apply(requireCompleteLayout)
         Dock.Appearance:Apply()
         Dock.TimerVisibility:Apply()
         Dock.LootRolls:Apply(settings, layout)
+        if Dock.FlagCarriers then Dock.FlagCarriers:Apply(settings) end
         if layout.storageBar then
             settings.floatingStorage = layout.storageBar
         end
@@ -522,8 +523,9 @@ local function CanAdjust()
     return false
 end
 
-Dock.ProfileSlots = 3
+Dock.ProfileSlots = 5
 
+do
 local function ProfileStore()
     if type(ForeverDockProfiles) ~= "table" then ForeverDockProfiles = {} end
     local store = ForeverDockProfiles
@@ -535,9 +537,117 @@ local function ProfileStore()
     return store
 end
 
-function Dock:GetProfileName(slot)
+local function ValidSlot(slot)
+    return type(slot) == "number" and slot >= 1 and slot <= Dock.ProfileSlots and slot % 1 == 0
+end
+
+function Dock:GetProfileSlot(slot)
+    if not ValidSlot(slot) then return nil end
     local entry = ProfileStore().slots[slot]
+    if type(entry) == "table" and type(entry.name) == "string" and type(entry.settings) == "table" then
+        return entry
+    end
+end
+
+function Dock:GetProfileName(slot)
+    local entry = self:GetProfileSlot(slot)
     return entry and entry.name
+end
+
+-- Compare only saved setup values. These two root fields are assigned by Apply,
+-- not controls; keep them in the saved snapshot for backward-compatible loading.
+local derived = { floatingStorage = true, situationalReference = true, situationalNameplateLegacy = true }
+-- These optional switches have explicit fallbacks in the corresponding getters.
+-- Never treat nil as false in general (many defaults are true).
+local implicit = {
+    hideMacroNames = false, lootPreview = true, lootSeparate = false,
+    headingHideOnHover = true, headingNormal = false,
+    partyCompassClassColours = true, partyCompassEnabled = true, partyHideNoDistance = true,
+    immersiveMode = false, immersiveKeepMinimap = false, immersiveWakeChat = true,
+    immersiveFollowCenterTarget = true, immersivePauseInCombat = true,
+    lootMode = "auto", flagCarrierOffsetX = 0,
+}
+
+-- These dictionaries have explicit getter defaults. Selecting a font area
+-- alone can materialise an empty fonts table. Do not confuse that UI action
+-- (or toggling a component off and back on) with changing a saved setup.
+local empty = {}
+local groups = { components = "enabled", windowSkins = "enabled", fonts = "fonts", appearance = "appearance" }
+local fontDefaults = { primary = "DockExtended", share = true, scale = 100, ui = "default",
+    objective = "interface", units = "interface", plates = "interface", combat = "interface",
+    quests = "interface", books = "interface", zone = "interface", nativeTips = "interface",
+    nativeChat = "interface", nativeBars = "interface", world = "interface",
+    dock = "match", actions = "match", frames = "match", chat = "match", tips = "match",
+    tracker = "match", meter = "match", party = "match", menu = "match" }
+local chatFlags = { compactChannelLabels = true, fullChatShortLabels = false,
+    playerLevels = true, classColours = true, keepMessagesVisible = true }
+
+local function ImplicitValue(t, key, scope)
+    if scope == true then
+        -- Without the minimap, a missing immersive compass setting means on.
+        if key == "headingImmersive" then return not t.immersiveKeepMinimap end
+        if key == "fonts" or key == "components" or key == "windowSkins" then return empty end
+        local value = implicit[key]
+        if value ~= nil then return value end
+        return Dock.SituationalFrames:ImplicitPreference(key)
+    elseif scope == "enabled" then return true
+    elseif scope == "fonts" then return fontDefaults[key]
+    elseif scope == "chatFlags" then return chatFlags[key] end
+end
+
+local SameSetup
+local function SameField(a, b, key, scope)
+    if scope == true and derived[key] then return true end
+    local left, right = a[key], b[key]
+    if left == nil then left = ImplicitValue(a, key, scope) end
+    if right == nil then right = ImplicitValue(b, key, scope) end
+    local child = scope == true and groups[key] or (scope == "appearance" and key == "chat" and "chatFlags")
+    return SameSetup(left, right, child)
+end
+
+SameSetup = function(a, b, scope)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for key in pairs(a) do if not SameField(a, b, key, scope) then return false end end
+    for key in pairs(b) do
+        if a[key] == nil and not SameField(a, b, key, scope) then return false end
+    end
+    return true
+end
+
+local function ComparableProfile(baseline)
+    -- Legacy style conversion is a representation change, not a user edit.
+    -- Normalize only a disposable copy; never rewrite the slot or its date.
+    if Dock.SituationalFrames:HasLegacyNameplate(baseline) then
+        baseline=Dock.CopyPreferences(baseline)
+        Dock.SituationalFrames:Init(baseline)
+    end
+    return baseline
+end
+
+-- A loaded old slot may have an effective normalized baseline from ApplyProfile.
+-- Other slots can be compared without loading them or touching live settings;
+-- if their older raw values cannot be proven equivalent, keep actions available.
+function Dock:ProfileMatchesCurrent(slot)
+    local entry=self:GetProfileSlot(slot)
+    if not entry or type(settings)~="table" then return false end
+    local store=ProfileStore()
+    local baseline=(slot==store.activeSlot and store.activeBaseline) or entry.settings
+    if SameSetup(settings,ComparableProfile(baseline),true) then return true end
+    -- Two older raw slots with the same saved setup remain equivalent when
+    -- the current clean active one has already acquired normalized defaults.
+    if slot~=store.activeSlot and store.activeBaseline
+        and SameSetup(settings,ComparableProfile(store.activeBaseline),true) then
+        local active=self:GetProfileSlot(store.activeSlot)
+        if active then return SameSetup(active.settings,entry.settings,true) end
+    end
+    return false
+end
+
+function Dock:GetActiveProfile()
+    local store=ProfileStore()
+    if not self:GetProfileSlot(store.activeSlot) or type(settings)~="table" then return nil end
+    return store.activeSlot,not self:ProfileMatchesCurrent(store.activeSlot)
 end
 
 function Dock:HasProfileRecovery()
@@ -546,27 +656,36 @@ function Dock:HasProfileRecovery()
 end
 
 function Dock:SaveProfile(slot, name)
-    if type(slot) ~= "number" or slot % 1 ~= 0 or slot < 1 or slot > self.ProfileSlots then return false end
-    if type(name) ~= "string" or name == "" or not CanAdjust() then return false end
-    ProfileStore().slots[slot] = { name = name, settings = Dock.CopyPreferences(settings) }
-    Print(("Profile ‘%s’ saved."):format(name))
+    if not ValidSlot(slot) or type(name) ~= "string" or name == "" or not CanAdjust() then return false end
+    local store = ProfileStore()
+    store.slots[slot] = { name = name, settings = Dock.CopyPreferences(settings), savedAt = GetServerTime() }
+    store.activeSlot, store.activeBaseline = slot, nil
+    -- If this slot was overwritten after taking recovery, compare a restored
+    -- setup against its new saved contents, not the former normalised baseline.
+    if store.recoverySlot == slot then store.recoveryBaseline = nil end
+    Print(("Profile '%s' saved."):format(name))
     return true
 end
 
 function Dock:RenameProfile(slot, name)
-    local entry = ProfileStore().slots[slot]
+    local entry = self:GetProfileSlot(slot)
     if not entry or not CanAdjust() or type(name) ~= "string" or name == "" then return false end
     entry.name = name
     return true
 end
 
-local function ApplyProfile(profile, message)
+local function ApplyProfile(profile, message, slot, baseline, loading)
     if not CanAdjust() then return false end
     local previous = settings
     local ok, issue = pcall(InitProfile, Dock.CopyPreferences(profile))
     if ok and Apply(true) then
         ForeverDockDB = settings
-        ProfileStore().recovery = previous
+        local store = ProfileStore()
+        store.recovery, store.recoverySlot, store.recoveryBaseline = previous, store.activeSlot, store.activeBaseline
+        -- Older slots may lack fields initialised by today's addon. Capture the
+        -- effective baseline only if necessary; never rewrite that saved slot.
+        if loading and not SameSetup(settings, profile, true) then baseline = Dock.CopyPreferences(settings) end
+        store.activeSlot, store.activeBaseline = slot, baseline
         Dock.Options:Refresh(settings)
         Print(message)
         if Dock.Fonts.Pending(settings) then Print("Reload the UI to apply profile fonts.") end
@@ -581,18 +700,21 @@ local function ApplyProfile(profile, message)
 end
 
 function Dock:LoadProfile(slot)
-    local entry = ProfileStore().slots[slot]
+    local entry = self:GetProfileSlot(slot)
     if not entry then return false end
-    return ApplyProfile(entry.settings, ("Profile ‘%s’ loaded."):format(entry.name))
+    return ApplyProfile(entry.settings, ("Profile '%s' loaded."):format(entry.name), slot, nil, true)
 end
 
 function Dock:RestoreProfile()
     if not self:HasProfileRecovery() then return false end
-    return ApplyProfile(ProfileStore().recovery, "Previous setup restored.")
+    local store = ProfileStore()
+    local slot = self:GetProfileSlot(store.recoverySlot) and store.recoverySlot or nil
+    return ApplyProfile(store.recovery, "Previous setup restored.", slot, slot and store.recoveryBaseline)
 end
 
 function Dock:ResetProfile()
     return ApplyProfile(Dock.Defaults.New(), "ForeverDock defaults applied.")
+end
 end
 
 function Dock:GetTimerVisibility(key)
@@ -737,10 +859,15 @@ function Dock:AdjustChatHeight(delta)
     Apply()
 end
 
+-- A copy undo may need to remove a field to restore the profile's default,
+-- rather than writing an explicit default value. Keep that within ApplySettings
+-- so a failed apply still restores all touched fields atomically.
+local CLEAR_PREFERENCE = {}
 local function ApplySettings(profile, changes, checkStorage)
     local before, changed = {}, false
     for field, value in pairs(changes) do
         before[field] = profile[field]
+        if value == CLEAR_PREFERENCE then value = nil end
         if value ~= profile[field] then changed = true end
         profile[field] = value
     end
@@ -783,7 +910,7 @@ function Dock:SetSituationalGroup(role, field, value, vertical)
         if not value then changes[role .. "FixedDelta"] = self.CombatRows:CurrentDelta(settings, role) end
         return ApplySettings(settings, changes)
     end
-    if field == "scale" then factor = BoundedInteger(value, factor * 100, 50, 150) / 100
+    if field == "scale" then factor = BoundedInteger(value, factor * 100, Dock.Layout.EditRange.groupMin, Dock.Layout.EditRange.groupMax) / 100
     elseif field == "position" then
         x, y = BoundedInteger(value, x, -2000, 2000), BoundedInteger(vertical, y, -2000, 2000)
     else return false end
@@ -810,6 +937,15 @@ function Dock:MoveSituationalBar(role, dx, dy)
     })
 end
 
+function Dock:SetFlagCarrierOffset(value)
+    if not CanAdjust() or type(value) ~= "number" then return false end
+    local mover = self.FlagCarriers
+    if not mover then return false end
+    local range = mover.Range
+    value = BoundedInteger(value, mover:GetOffset(settings), range[1], range[2])
+    return ApplySettings(settings, { flagCarrierOffsetX = value == 0 and CLEAR_PREFERENCE or value })
+end
+
 function Dock:SetNativeFrame(field, value)
     if not CanAdjust() then return false end
     if (field == "keepPlayerFrame" and type(value) == "boolean")
@@ -824,18 +960,72 @@ function Dock:SetSituationalFrame(key, field, value, vertical)
     if not CanAdjust() or not frames.Modes[key] then return false end
     if field == "Position" then
         return ApplySettings(settings, {
-            [key .. "X"] = BoundedInteger(value, 0, -2000, 2000),
-            [key .. "Y"] = BoundedInteger(vertical, 0, -2000, 2000),
+            [key .. frames:Field(settings, key, "X")] = BoundedInteger(value, 0, -2000, 2000),
+            [key .. frames:Field(settings, key, "Y")] = BoundedInteger(vertical, 0, -2000, 2000),
         })
-    elseif field == "Appearance" then
-        local changes = frames:Appearance(settings, key, value)
-        return changes and ApplySettings(settings, changes) or false
+    elseif field == "ResetAppearance" then
+        return ApplySettings(settings, frames:ResetAppearance(settings,key))
+    elseif field=="Orientation" and value=="vertical" and not settings[key.."VerticalReady"] then
+        local changes=frames:StartVertical(settings,key)
+        changes[key.."Orientation"]="vertical"
+        return ApplySettings(settings,changes)
     end
+    field=frames:Field(settings,key,field)
+    local minimum=field=="CaptionWidth" and 96 or (field=="PortraitSize" or field=="VerticalPortraitSize") and 16
+    if minimum and type(value)=="number" and value>0 and value<minimum then value=minimum end
     local range = frames:Range(settings, key, field)
     if range and type(value) == "number" then
         value = BoundedInteger(value, frames:Read(settings, key, field), range[1], range[2])
     elseif not frames:Valid(key, field, value) then return false end
     return ApplySettings(settings, { [key .. field] = value })
+end
+
+-- Undo belongs to the current loaded profile only, and is not persisted. It
+-- restores the latest copied fields that have not been independently edited.
+local lastTargetCopy
+function Dock:TargetCopyUndoInfo()
+    if not lastTargetCopy or lastTargetCopy.profile ~= settings then
+        lastTargetCopy = nil
+        return
+    end
+    local available, skipped = 0, 0
+    for _, change in ipairs(lastTargetCopy.fields) do
+        if settings[change.key] == change.after then available = available + 1
+        else skipped = skipped + 1 end
+    end
+    return lastTargetCopy.target, available, skipped
+end
+
+function Dock:CopyTargetAppearance(source, target, scope, expected)
+    if not CanAdjust() then return false end
+    local plan = self.SituationalFrames:TargetCopyPlan(settings, source, target, scope)
+    -- Apply exactly what the displayed preview described, not a stale plan.
+    if not plan or not expected or expected.profile ~= settings or expected.source ~= source
+        or expected.target ~= target or expected.scope ~= scope
+        or #expected.fields ~= #plan.fields or #plan.fields == 0 then return false end
+    for i, change in ipairs(plan.fields) do
+        local old = expected.fields[i]
+        if old.key ~= change.key or old.before ~= change.before or old.after ~= change.after
+            or old.rawBefore ~= change.rawBefore then return false end
+    end
+    if not ApplySettings(settings, plan.changes) then return false end
+    lastTargetCopy = plan
+    return true
+end
+
+function Dock:UndoTargetAppearanceCopy()
+    if not CanAdjust() then return false end
+    local target, available = self:TargetCopyUndoInfo()
+    if not target or available == 0 then return false end
+    local changes = {}
+    for _, change in ipairs(lastTargetCopy.fields) do
+        if settings[change.key] == change.after then
+            changes[change.key] = change.rawBefore == nil and CLEAR_PREFERENCE or change.rawBefore
+        end
+    end
+    if not ApplySettings(settings, changes) then return false end
+    lastTargetCopy = nil
+    return true
 end
 
 function Dock:IsImmersiveMode()
@@ -1192,6 +1382,7 @@ local function FinishEditMode()
     events:SetScript("OnUpdate", nil)
     editMode = false
     Dock.EditModePreview:Hide()
+    if Dock.FlagCarriers then Dock.FlagCarriers:ResumePending() end
     QueueApply()
 end
 

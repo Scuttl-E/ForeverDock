@@ -83,20 +83,28 @@ end
 
 -- Stretch the bar independently of the uniform frame and layout scales.
 -- Leave untouched axes under WoW control, and remember each baseline once.
-local limits = { width = {85, 300}, height = {70, 200} }
+-- Absolute percentages of native size, not signed offsets. Keep a positive body
+-- and a usable native inset when shrinking swing bars.
+local limits = { width = {10, 400}, height = {50, 300} }
+Timers.ScaleRange = {10, 300}
+
+local function SizePercent(value, low, high)
+    return Number(value) and math.max(low, math.min(high, value)) or 100
+end
 
 function Timers:SwingDimension(key, axis)
     local bounds = limits[axis]
     local value = self:HasLayout(key) and profile.timerLayouts[key][axis]
-    local percent = Number(value) and math.max(bounds[1], math.min(bounds[2], value)) or 100
-    return percent, bounds[1], bounds[2]
+    local native = self:SwingStyle(key) ~= "ForeverDock"
+    local low = native and (axis == "height" and 70 or 85) or bounds[1]
+    return SizePercent(value, low, bounds[2]), low, bounds[2]
 end
 
 function Timers:SetSwingDimension(key, axis, value)
     if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) or not known[key]
         or known[key].group ~= "swings" or not limits[axis] or not Number(value) then return end
-    local bounds = limits[axis]
-    local percent = math.max(bounds[1], math.min(bounds[2], math.floor(value + 0.5)))
+    local _, low, high = self:SwingDimension(key, axis)
+    local percent = math.max(low, math.min(high, math.floor(value + 0.5)))
     profile.timerLayouts[key][axis] = percent ~= 100 and percent or nil
     self:RefreshLayout()
 end
@@ -106,7 +114,8 @@ local function Stretch(frame, original, key, axis, current, set)
     if percent == 100 and not original[axis] then return end
     if not Number(current) or current <= 0 then return end
     local base = original[axis] or current
-    local target = base * percent / 100
+    local nativeMinimum = axis == "height" and 9 or 11
+    local target = math.max(math.min(base, nativeMinimum), base * percent / 100)
     if math.abs(current - target) > 0.01 then set(frame, target) end
     original[axis] = percent ~= 100 and base or nil
 end
@@ -134,7 +143,7 @@ local function Geometry(key, original)
     local w, h = Dock.Canvas:GetSize()
     local x = Number(saved.x) and saved.x or original.x
     local y = Number(saved.y) and saved.y or original.y
-    local scale = Number(saved.scale) and math.max(50, math.min(200, saved.scale)) or 100
+    local scale = Timers:GetScale(key)
     return w / 2 + (x - w / 2) * factor + dx, h / 2 + (y - h / 2) * factor + dy, scale / 100 * factor
 end
 
@@ -145,7 +154,10 @@ function Timers:IncludeBounds(settings, role, height, include)
         if known[key] and type(saved) == "table" and Number(saved.y)
             and followers[(settings.timerVisibility or {})[key]] == role
             and (saved.anchor or "layout") == "layout" then
-            local size = (iconSizes[key] or 20) * (Number(saved.scale) and saved.scale or 100) / 100
+            local heightPercent = known[key].group == "swings" and
+                SizePercent(saved.height, saved.nativeStyle and 70 or limits.height[1], limits.height[2]) or 100
+            local size = (iconSizes[key] or 20) * heightPercent / 100
+                * SizePercent(saved.scale, self.ScaleRange[1], self.ScaleRange[2]) / 100
             include(height / 2 + dy + (saved.y - height / 2) * factor, size * factor)
         end
     end
@@ -235,6 +247,13 @@ local function SwingView(parent, native, display)
             bar:ClearAllPoints()
             bar:SetPoint("TOPLEFT", view, "TOPLEFT", w / 128, -h / 8)
             bar:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -w / 128, h / 8)
+            -- Only addon-owned swing artwork is adapted for very small sizes.
+            -- Do not inspect protected/dynamic text or resize the native font.
+            local narrow = Timers:SwingDimension(display.key, "width") < 85 or Timers:SwingDimension(display.key, "height") < 70
+            if Number(w) and Number(h) then
+                label:SetShown(not narrow or (w >= 90 and h >= 14))
+                time:SetShown(not narrow or (w >= 36 and h >= 14))
+            end
         end
         view:SetScript("OnSizeChanged", Fit)
         Fit(view, parent:GetSize())
@@ -420,7 +439,7 @@ local function PaintSample(preview, display, frame)
         height = 20 * Timers:SwingDimension(key, "height") / 100
         if frame then
             local w, h = frame:GetSize()
-            if Number(w) and w > 30 then width = w end
+            if Number(w) and w > 0 then width = w end
             if Number(h) and h > 0 then height = h end
         end
         return PaintSwing(body, display, frame, width, height)
@@ -513,7 +532,7 @@ local function StartPreviewDrag(preview, resize)
         local dx, dy = mouseX - drag.x, mouseY - drag.y
         if resize then
             local ratio = 1 + 2 * (dx * w - dy * h) / (w * w + h * h)
-            drag.percent = math.max(50, math.min(200, math.floor(percent * ratio + 0.5)))
+            drag.percent = math.max(Timers.ScaleRange[1], math.min(Timers.ScaleRange[2], math.floor(percent * ratio + 0.5)))
             PlacePreview(preview, x, y, scale * drag.percent / percent)
         else
             drag.dx, drag.dy = dx, dy
@@ -593,7 +612,7 @@ end
 
 function Timers:GetScale(key)
     local saved = self:HasLayout(key) and profile.timerLayouts[key].scale
-    return Number(saved) and math.floor(math.max(50, math.min(200, saved)) + 0.5) or 100
+    return Number(saved) and math.floor(math.max(self.ScaleRange[1], math.min(self.ScaleRange[2], saved)) + 0.5) or 100
 end
 
 function Timers:SetLayout(key, enabled)
@@ -606,8 +625,8 @@ function Timers:SetLayout(key, enabled)
 end
 
 function Timers:SetScale(key, value)
-    if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) then return end
-    profile.timerLayouts[key].scale = math.max(50, math.min(200, value))
+    if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) or not Number(value) then return end
+    profile.timerLayouts[key].scale = math.max(self.ScaleRange[1], math.min(self.ScaleRange[2], math.floor(value + 0.5)))
     self:RefreshLayout()
 end
 
@@ -722,7 +741,7 @@ function Timers:IncludeRollBounds(role, include)
                 local width = region:GetWidth()
                 local ratio = CanvasRatio(region)
                 if Number(x) and Number(width) and Number(ratio) then
-                    local reserve = display.group == "swings" and 220 or iconSizes[key] or 40
+                    local reserve = display.group == "swings" and 220 * math.min(1, self:SwingDimension(key, "width") / 100) or iconSizes[key] or 40
                     width = math.max(width, reserve)
                     include((x - width / 2) * ratio, width * ratio)
                 end

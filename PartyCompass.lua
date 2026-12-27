@@ -21,6 +21,8 @@ local function ReadText(value)
     if not isSecret(value) and type(value) == "string" and value ~= "" then return value end
 end
 
+Compass.SizeRange = {50, 150}
+
 local function Bounded(value, default, minimum, maximum)
     if type(value) ~= "number" or value ~= value then return default end
     return math.max(minimum, math.min(maximum, math.floor(value + 0.5)))
@@ -36,7 +38,7 @@ function Compass:GetNameLetters()
 end
 
 function Compass:GetSizePercent()
-    return Bounded(settings and settings.partyCompassSize, 100, 75, 150)
+    return Bounded(settings and settings.partyCompassSize, 100, Compass.SizeRange[1], Compass.SizeRange[2])
 end
 
 function Compass:GetClassColours()
@@ -489,7 +491,7 @@ end
 
 function Compass:SetSizePercent(value)
     if not settings then return end
-    settings.partyCompassSize = Bounded(value, 100, 75, 150)
+    settings.partyCompassSize = Bounded(value, 100, Compass.SizeRange[1], Compass.SizeRange[2])
     self:RefreshTheme()
 end
 

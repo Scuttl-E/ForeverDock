@@ -3,13 +3,13 @@ local _, Dock = ...
 local Layout = {}
 Dock.MinimapLayout = Layout
 Layout.Fields = {
-    { "size", "Map size", 260, 160, 440, 2 },
+    { "size", "Map size", 260, 160, 600, 2 },
     { "right", "Right offset", 8, 0, 10000, 1 },
     { "top", "Top offset", 5, 0, 10000, 1 },
-    { "height", "Header height", 25, 18, 42, 1 },
+    { "height", "Header height", 25, 16, 64, 1 },
     { "width", "Header width", 100, 80, 100, 1 },
-    { "gap", "Header gap", 3, 0, 40, 1 },
-    { "offset", "Horizontal offset", 0, -220, 220, 1 },
+    { "gap", "Header gap", 3, 0, 80, 1 },
+    { "offset", "Horizontal offset", 0, -600, 600, 1 },
 }
 local options, stage, area, rim, headerSlot, header, handle, saved, dragging
 -- The two masks meet inside the bevel at this design size and scale together.
@@ -151,6 +151,9 @@ function Layout:Refresh()
     header:Show()
     rim:Show()
     local size, height, gap = options.size, options.height, options.gap
+    -- This is a rendered-size constraint, not a write to the saved preference.
+    -- Moving to a larger viewport restores the requested map size.
+    size = math.min(size, math.max(160, math.min(UIParent:GetWidth(), UIParent:GetHeight() - height - gap)))
     local total = size + height + gap
     Resize(stage, size, total)
     local right = math.min(options.right, math.max(0, UIParent:GetWidth() - size))

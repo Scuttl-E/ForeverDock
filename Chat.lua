@@ -30,11 +30,11 @@ local controlSize = 25
 local friendToastInset = 8
 local nativeIdleBottom, editBoxBottomPadding, descenderClearance = 8, 1, 2
 Chat.GeometryFields = {
-    { key = "left", label = "Left padding", minimum = 2, maximum = 24, default = 8 },
-    { key = "right", label = "Right padding", minimum = 2, maximum = 24, default = 6 },
-    { key = "top", label = "Top padding", minimum = 2, maximum = 24, default = 8 },
-    { key = "bottom", label = "Bottom padding", minimum = 2, maximum = 24, default = nativeIdleBottom },
-    { key = "inputHeight", label = "Extra input height", minimum = 0, maximum = 16, default = 0 },
+    { key = "left", label = "Left padding", minimum = 2, maximum = 40, default = 8 },
+    { key = "right", label = "Right padding", minimum = 2, maximum = 40, default = 6 },
+    { key = "top", label = "Top padding", minimum = 2, maximum = 40, default = 8 },
+    { key = "bottom", label = "Bottom padding", minimum = 2, maximum = 40, default = nativeIdleBottom },
+    { key = "inputHeight", label = "Extra input height", minimum = 0, maximum = 28, default = 0 },
 }
 local tabBackings, styledTabs, styledInputs = {}, {}, {}
 local hookedTabs = setmetatable({}, { __mode = "k" })

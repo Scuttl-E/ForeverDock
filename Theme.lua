@@ -130,6 +130,7 @@ local controlPlate = media .. "ControlPlate.tga"
 local dockButton = media .. "DockButton.tga"
 local deckTab = media .. "DeckTab.tga"
 local meterChannel = media .. "MeterChannel.tga"
+Theme.MeterChannel = meterChannel
 local experienceChannel = media .. "ExperienceChannel.tga"
 local deck = media .. "Deck.tga"
 local tracker = media .. "Tracker.tga"
@@ -279,21 +280,23 @@ end
 -- Keep the value range inside the two-unit lip of the 256 x 16 meter.
 local function FitResourceMeter(shell, width, height)
     local meter = shell.resourceMeter
-    local x, y = width / 128, height / 8
+    local x, y = shell.flatInset or width / 128, shell.flatInset or height / 8
     meter:ClearAllPoints()
     meter:SetPoint("TOPLEFT", x, -y)
     meter:SetPoint("BOTTOMRIGHT", -x, y)
 end
 
+Theme.FitResourceMeter = FitResourceMeter
+
 function Theme.ResourceMeter(shell)
-    local mask = Theme.Backdrop(shell, "meter")
+    local mask, channel, well = Theme.Backdrop(shell, "meter")
     local meter = CreateFrame("StatusBar", nil, shell)
     meter:SetStatusBarTexture(Theme.ResourceFill)
     meter:GetStatusBarTexture():AddMaskTexture(mask)
     shell.resourceMeter = meter
     shell:SetScript("OnSizeChanged", FitResourceMeter)
     FitResourceMeter(shell, shell:GetWidth(), shell:GetHeight())
-    return meter
+    return meter, mask, channel, well
 end
 
 function Theme.Backdrop(frame, style)
@@ -310,7 +313,7 @@ function Theme.Backdrop(frame, style)
         mask:SetTexture(Theme.MeterMask, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
         mask:SetAllPoints(channel)
         well:AddMaskTexture(mask)
-        return mask
+        return mask, channel, well
     elseif style == "experience" then
         PaintMeter(frame, experienceChannel, 11)
     else

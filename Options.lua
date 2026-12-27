@@ -47,9 +47,8 @@ local chatGeometryRows, resetChatGeometry = {}, nil
 local dockedRows = {}
 local upperGap, lowerGap, verticalOffset, horizontalOffset, combatBackground
 local floatingEditor, floatingControls, visibilityControls, floatingDisplayDropdown
-local layoutEditor = { view = "bar", sections = {}, tabs = {}, detailTabs = {} }
+local layoutEditor = { view = "bar", sections = {}, tabs = {}, detailTabs = {}, componentTop = 32, inspectorCrop = 30 }
 local sourceDropdown, visibilityHint, inactiveBarHint, targetRules
-local enableBars = {}
 local floatingOpacityHint, floatingLayout
 local sourceOwners, sourceAvailability = {}, {}
 local lastOffensiveEnabled, lastSupportEnabled
@@ -60,14 +59,14 @@ local targetDropdowns = {}
 local timerDropdowns = {}
 local questControls = {}
 local floatingNames = { offense = "Offensive", healing = "Support", none = "Neither" }
-local floatingDisplayLabels = { always = "Always show enabled bars", targets = "Automatic", rules = "Opacity rules only", offense = "Always show Offensive", healing = "Always show Support" }
+local floatingDisplayLabels = { always = "Always show both", targets = "Automatic", rules = "Opacity rules only", offense = "Offensive only", healing = "Support only" }
 local sourceOwnerLabels = { offense = floatingNames.offense, healing = floatingNames.healing, floatingStorage = "Extra buttons" }
 for _, position in ipairs(Dock.Layout.DockedBars) do sourceOwnerLabels[position.key] = position.label end
 local combatGrid = { gaps = { column = {}, row = {} }, button = 1, preview = {} }
 local gridGapsY, gridGapStep, gapRowsY = 216, 24, 68
 local previewY, previewHeight = 133, 76
 local extensionEdges = { { "left", "Left" }, { "right", "Right" }, { "top", "Top" }, { "bottom", "Bottom" } }
-local floatingControlsY, gridEditorY = 92, 171
+local floatingControlsY, gridEditorY = layoutEditor.componentTop + 60, 153
 
 local function Place(control, parent, x, y, width, height)
     control:SetPoint("TOPLEFT", parent, "TOPLEFT", x, -y)
@@ -161,7 +160,7 @@ function UI.Counter(parent, x, y, width, adjust)
     local function apply(value)
         if not c.enabled or not Dock:CanEditFloatingOpacity() then return end
         if value == "auto" and c.auto == "gap" then return adjust("auto") end
-        if value == "auto" and c.auto == "letters" then value = 0 end
+        if value == "auto" and (c.auto == "letters" or c.auto == "portrait" or c.auto == "caption") then value = 0 end
         if type(value) ~= "number" then return end
         value = math.max(c.low, math.min(c.high, math.floor(value / c.step + 0.5) * c.step))
         if c.auto == "letters" and value > 0 and value < 3 then value = 3 end
@@ -171,7 +170,16 @@ function UI.Counter(parent, x, y, width, adjust)
         if not c.enabled then return end
         box:ClearFocus()
         if c.auto == "letters" and direction < 0 and c.current == 3 then return apply(0) end
-        apply(c.current + direction * (IsShiftKeyDown() and c.fast or c.step))
+        local current = c.current
+        if c.auto == "caption" then
+            if direction < 0 and current <= 96 then return apply(0) end
+            if current == 0 then current = c.autoSize end
+        end
+        if c.auto == "portrait" then
+            if direction < 0 and current <= 16 then return apply(0) end
+            if current == 0 then current = c.autoSize end
+        end
+        apply(current + direction * (IsShiftKeyDown() and c.fast or c.step))
     end
     c.down = Button(parent, "-", x, y, edge, function() move(-1) end, "step")
     c.up = Button(parent, "+", x + width - edge, y, edge, function() move(1) end, "step")
@@ -220,6 +228,7 @@ function UI.Counter(parent, x, y, width, adjust)
         GameTooltip:SetText(("Range %g to %g   •   Step %g   •   Shift %g"):format(c.low, c.high, c.step, c.fast))
         GameTooltip:AddLine("Click the value to type. Enter applies, Escape cancels.")
         if c.auto == "letters" then GameTooltip:AddLine("Enter 3 to 8 letters or Auto.") end
+        if c.auto == "portrait" then GameTooltip:AddLine("Type Auto to follow the bars, or enter 16 to 64.") end
         if c.auto == "gap" then GameTooltip:AddLine("Type Auto to use the default gap.") end
         if c.note then GameTooltip:AddLine(c.note) end
         GameTooltip:Show()
@@ -429,7 +438,7 @@ local function CloseOpacityRules()
     local row = appearanceRows[editingAppearance]
     local profile = settings.appearance[ResolveAppearanceKey(editingAppearance)]
     row.rules:SetExpanded(false)
-    row.rules:SetText(("Rules (%d)"):format(#profile.rules))
+    row.rules:SetText((editingAppearance == "combat" and "Opacity rules (%d)" or "Rules (%d)"):format(#profile.rules))
     SetRuleSpace(row, 0)
     editingAppearance, ruleEditor.height = nil, 0
     ruleEditor.moreExpanded = false
@@ -439,9 +448,11 @@ end
 function Options.SetLayoutPreview(role)
     if role and not Dock:CanEditFloatingOpacity() then return false end
     Options.framePreview = nil
+    Options.framePreviewPair = nil
     Options.layoutPreview = role
     if not role and Options.dockPreview then Dock:SetDockPreview(nil) end
     Dock.Bars:SetEditingRole(role and Dock.Bars:GetCombatContainer(role) and role or nil)
+    Dock.TimerVisibility:SetSelectedPreview(nil)
     Dock.TimerVisibility:SetLayoutPreview(role)
     Dock.SituationalFrames:SetPreview(role)
     Dock.LootRolls:SetPreview(role)
@@ -458,23 +469,60 @@ function Options.SetLayoutPreview(role)
     return true
 end
 
-local function SetPage(page)
-    if page ~= "units" and Options.framePreview then Options.SetLayoutPreview(nil) end
-    if activePage == "combat" and page ~= "combat" and Options.layoutPreview then
+-- Pair appearance preview is separate from linked whole-layout editing.
+function Options.StopFramePreview()
+    if not Options.framePreview then return end
+    Options.framePreview,Options.framePreviewPair=nil,nil
+    Dock.SituationalFrames:SetPreview(nil)
+end
+
+function Options.SetFramePreview(owner,key,partner)
+    if not Dock:CanEditFloatingOpacity() then return false end
+    if Options.layoutPreview then
         Options.SetLayoutPreview(nil)
+        layoutEditor.view="units"
     end
+    Dock.TimerVisibility:SetSelectedPreview(nil)
+    Options.framePreview,Options.framePreviewPair=key,owner
+    Dock.SituationalFrames:SetPreview(key,partner)
+    return true
+end
+
+-- Unit frames is a shortcut into the existing Situational layouts host.
+-- Context/section navigation never changes a saved layout or visibility.
+function layoutEditor.RefreshSidebarSelection()
+    local selected = activePage=="combat" and layoutEditor.view=="units" and "units" or activePage
+    for key,section in pairs(pages) do
+        section.marker:SetShown(key==selected)
+        section.tab.selection:SetShown(key==selected)
+    end
+end
+
+local function SetPage(requested)
+    local page = requested=="units" and "combat" or requested
+    if Options.framePreview and (page~=activePage or page=="combat") then Options.StopFramePreview() end
+    if Options.layoutPreview and activePage=="combat" then Options.SetLayoutPreview(nil) end
     if activePage == "timers" and page ~= "timers" then Dock.TimerVisibility:SetSelectedPreview(nil) end
     CloseOpacityRules()
+    if page=="combat" then
+        if requested=="units" then
+            -- The shortcut defaults to Player/Enemy when entering the workspace.
+            -- Inside it, retain the explicitly selected layout.
+            if activePage~="combat" then editedBar,combatGrid.button="offense",1 end
+            layoutEditor.view="units"
+        else
+            layoutEditor.view="bar"
+        end
+    end
     activePage = page
     for key, section in pairs(pages) do
-        section.scroll:SetShown(key == page)
-        section.marker:SetShown(key == page)
-        section.tab.selection:SetShown(key == page)
+        if section.scroll then section.scroll:SetShown(key == page) end
     end
+    layoutEditor.RefreshSidebarSelection()
     if page == "appearance" then Options.RefreshFonts() else Options.RefreshFontButton() end
     if page == "center" then refreshDockedSection() end
     if page == "chat" then Options:RefreshChatTabChoices() end
-    if page == "units" or page == "combat" or page == "timers" or page == "profiles" then Options:Refresh(settings) end
+    if page == "combat" or page == "timers" or page == "profiles" then Options:Refresh(settings) end
     UpdatePanelSize()
     pages[page].scroll:SetVerticalScroll(0)
 end
@@ -605,14 +653,16 @@ local function AddAppearanceRow(page, group, y, label)
     local key = group.key
     local frame = CreateFrame("Frame", nil, page)
     Place(frame, page, 0, y, panelWidth, 22)
+    local combat = key == "combat"
+    if combat then frame:SetHeight(54) end
     appearanceRows[key] = {
         frame = frame,
         label = Label(frame, label or group.label, 14, 1, 214),
-        base = UI.Counter(frame, 246, 0, 78, function(step)
+        base = UI.Counter(frame, combat and 312 or 246, 0, combat and 110 or 78, function(step)
             local scope = ResolveAppearanceKey(key)
             Dock:SetBaseOpacity(scope, settings.appearance[scope].base + step)
         end),
-        rules = UI.disclosure(frame, "", 344, 0, 78, function() ToggleOpacityRules(key) end),
+        rules = UI.disclosure(frame, "", combat and 14 or 344, combat and 29 or 0, combat and 408 or 78, function() ToggleOpacityRules(key) end),
     }
 end
 
@@ -1092,7 +1142,7 @@ local function BuildImmersivePage(page)
     y = y + 34
     Label(page, "Compass size", 14, y + 2, 160)
     local size = UI.Counter(page, 176, y, 120, function(step)
-        settings.headingSize = math.max(56, math.min(180, (settings.headingSize or 84) + step))
+        settings.headingSize = math.max(32, math.min(256, (settings.headingSize or 84) + step))
         refreshImmersive()
     end)
     y = y + 34
@@ -1106,7 +1156,7 @@ local function BuildImmersivePage(page)
         display:Update()
         display:SetEnabled(Dock:CanEditFloatingOpacity())
         UI.SetCounter(opacity, settings.headingOpacity or 100, 0, 100, 5, "%")
-        UI.SetCounter(size, settings.headingSize or 84, 56, 180, 5, "")
+        UI.SetCounter(size, settings.headingSize or 84, 32, 256, 5, "")
         for _, update in ipairs(switches) do update() end
     end
     return y + 44
@@ -1186,7 +1236,7 @@ function Options:BuildPetControls(page)
             local function Bounds()
                 local rect = currentLayout and currentLayout[layoutKey]
                 if not rect then return 0, 0, 0 end
-                if field == "Scale" then return rect.percent, 50, 200 end
+                if field == "Scale" then return rect.percent, Dock.Layout.EditRange.petMin, Dock.Layout.EditRange.petMax end
                 local axis = rect["offset" .. field]
                 return axis.current, axis.minimum, axis.maximum
             end
@@ -1276,9 +1326,18 @@ local function BuildMeterPage(page, groups)
         local function refresh()
             draft.header = draft.title+8
             draft.row = math.max(draft.row, draft.names+2, draft.values+2)
+            -- A tall row/header still needs room for at least one player.
+            -- Budget the tallest header at the supported 115% font setting, too.
+            local minHeight = math.max(80, math.ceil(math.max(24, draft.title * 1.15 + 10) + draft.row + 6))
+            draft.height = math.max(draft.height, minHeight)
             preview = meter:Preview(draft)
             for key, c in pairs(counters) do
-                UI.SetCounter(c, draft[key], c.min, c.max, c.jump, c.unit, true)
+                local low, high = key == "height" and minHeight or c.min, c.max
+                local w, h = Dock.Canvas:GetSize()
+                if key == "width" then high = math.min(high, math.floor(w * 100 / draft.scale))
+                elseif key == "height" then high = math.min(high, math.floor(h * 100 / draft.scale))
+                elseif key == "scale" then high = math.min(high, math.floor(100 * math.min(w / draft.width, h / draft.height))) end
+                UI.SetCounter(c, draft[key], low, math.max(low, high), c.jump, c.unit, true)
             end
             for key, b in pairs(switches) do Dock.Theme.SetSwitch(b, draft[key] == true) end
         end
@@ -1291,9 +1350,9 @@ local function BuildMeterPage(page, groups)
             end)
         end
         for i, field in ipairs({
-            {"width","Width",160,700}, {"height","Max height",80,600}, {"scale","Scale",50,150,"%"},
-            {"title","Header text",9,22}, {"names","Names",8,22}, {"values","Values",8,22},
-            {"row","Row height",10,40}, {"gap","Row gap",0,12}, {"background","Backdrop",0,100,"%"},
+            {"width","Width",160,1000}, {"height","Max height",80,600}, {"scale","Scale",25,200,"%"},
+            {"title","Header text",9,28}, {"names","Names",8,28}, {"values","Values",8,28},
+            {"row","Row height",10,54}, {"gap","Row gap",0,24}, {"background","Backdrop",0,100,"%"},
             {"bars","Bar opacity",0,100,"%"}, {"tint","Header fill",0,100,"%"}, {"nameWidth","Name width",20,100,"%"},
         }) do
             local key, x, y = field[1], 14+((i-1)%2)*191, 94+math.floor((i-1)/2)*27
@@ -2128,9 +2187,9 @@ local function BuildTimerControls(page)
         opacityLabel:SetText(mode == "ForeverDock" and "Display opacity" or "Opacity (% of WoW)")
         sourceHint:SetText(swing and "Enable swing timers in WoW. WoW handles timing."
             or "Choose tracked spells in WoW’s Cooldown Manager.")
-        help:SetText(mode == "fallback" and "ForeverDock styling is unavailable for this timer. The preview and live bar use WoW styling."
+        help:SetText(mode == "fallback" and "ForeverDock style unavailable. Use Display size to shrink the WoW artwork."
             or mode == "ForeverDock" and "Your opacity applies directly. Red text indicates an out-of-range target."
-            or swing and "WoW styling includes range dimming. Opacity scales the native appearance."
+            or swing and "WoW: width 85%+ and height 70%+. Use Display size to shrink further."
             or timers:Get(selected) == "default" and "Enable this display in WoW. Its normal visibility rules apply."
             or "Set visibility to Always in WoW. ForeverDock can hide a display, but cannot force WoW to show it.")
         reason:SetText(not editable and "Finish combat or Edit Mode to edit timers."
@@ -2143,22 +2202,25 @@ local function BuildTimerControls(page)
         preview:SetEnabled(editable and enabled)
         preview.selection:SetShown(not not timers:GetSelectedPreview())
         preview:SetText(timers:GetSelectedPreview() and "End preview" or "Preview timer")
-        UI.SetCounter(scale, size, 50, 200, 5, "%", editable and enabled)
+        UI.SetCounter(scale, size, timers.ScaleRange[1], timers.ScaleRange[2], 5, "%", editable and enabled)
         UI.SetCounter(opacity, alpha, 5, 100, 10, "%", editable and enabled)
     end
     return y + 38
 end
 
-local function FloatingDropdown(parent, label, y, choices, isSelected, selectValue, labels, available, markDisabled)
+local function FloatingDropdown(parent, label, y, choices, isSelected, selectValue, labels, available, markDisabled, roleGuard)
     Label(parent, label, 14, y + 1, 182)
     local dropdown = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
     Place(dropdown, parent, 200, y, 222, 22)
     local function Populate(_, description)
+        local menuRole,menuProfile=editedBar,settings
         for _, value in ipairs(choices) do
             local enabled = not available or available(value)
             local text = (labels or floatingNames)[value]
             if markDisabled and not enabled then text = text .. " (off)" end
-            local item = description:CreateRadio(text, isSelected, selectValue, value)
+            local item = description:CreateRadio(text, isSelected, function(v)
+                if not roleGuard or (editedBar==menuRole and settings==menuProfile) then selectValue(v) end
+            end, value)
             if available then item:SetEnabled(enabled) end
         end
     end
@@ -2187,15 +2249,18 @@ local function SourceMenu(description, destination, isSelected, selectBar)
 end
 
 local function FloatingSourceMenu(_, description)
-    SourceMenu(description, editedBar, function(bar)
-        return Dock.Layout.GetFloatingSource(settings, editedBar) == bar
+    local role,profile = editedBar,settings
+    SourceMenu(description, role, function(bar)
+        return Dock.Layout.GetFloatingSource(settings, role) == bar
     end, function(bar)
-        Dock:SetFloatingSource(editedBar, bar)
+        if editedBar==role and settings==profile then Dock:SetFloatingSource(role, bar) end
     end)
 end
 
 local function EditFloatingBar(role)
     if editedBar ~= role then
+        if Options.framePreview then Options.StopFramePreview() end
+        Dock.TimerVisibility:SetSelectedPreview(nil)
         CloseOpacityRules()
         if Options.layoutPreview then
             Options.SetLayoutPreview(role)
@@ -2206,15 +2271,7 @@ local function EditFloatingBar(role)
 end
 
 local function ToggleRole(role)
-    local enabling = not Dock.Layout.RoleEnabled(settings, role)
-    if Dock:SetSituationalBarEnabled(role, enabling) then
-        if enabling then
-            EditFloatingBar(role)
-        elseif not Dock.Layout.RoleEnabled(settings, editedBar) then
-            local other = role == "offense" and "healing" or "offense"
-            if Dock.Layout.RoleEnabled(settings, other) then EditFloatingBar(other) end
-        end
-    end
+    return Dock:SetSituationalBarEnabled(role, not Dock.Layout.RoleEnabled(settings, role))
 end
 
 local function TooltipPlacementWarning()
@@ -2294,117 +2351,333 @@ local function ConfirmProfileChange(message, action)
 end
 
 local function BuildProfileControls(page)
-    Label(page, "Profiles for this character", 14, 43, 408, "GameFontNormal")
-    Label(page, "Save a copy of your current layout, appearance and timer settings. WoW keeps your spells, keybindings and tracked cooldowns separately.", 14, 66, 408):SetHeight(40)
-    local rows = {}
+    local rows, editingSlot, initialEntry, initialName = {}, nil, nil, nil
     local locked = "Finish combat or Edit Mode before changing profiles."
-    local status = Label(page, "", 14, 335, 408)
-    status:SetHeight(32)
-    local function Refresh(editable)
-        for slot, row in ipairs(rows) do
-            local name = Dock:GetProfileName(slot)
-            row.title:SetText(("Slot %d   ·   %s"):format(slot, name or "Empty"))
-            row.load:SetShown(name ~= nil)
-            row.overwrite:SetShown(name ~= nil)
-            row.edit:SetText(name and "Rename" or "Save current setup")
-            row.load:SetEnabled(editable)
-            row.edit:SetEnabled(editable)
-            row.overwrite:SetEnabled(editable)
-            if not editable or row.original ~= name then row.editor:Hide() end
-            row.actions:SetShown(not row.editor:IsShown())
+    local summary = Label(page, "", 14, 40, 408, "GameFontNormal")
+    summary:SetHeight(20)
+    Label(page, "Times are local. WoW stores spells, keybindings and tracked cooldowns separately.", 14, 61, 408):SetHeight(34)
+    local lockNote=Label(page,locked,14,97,408)
+    lockNote:SetHeight(24)
+    lockNote:Hide()
+
+    local refresh
+    local function Update()
+        local before=pages.profiles.height
+        refresh(Dock:CanEditFloatingOpacity())
+        if activePage=="profiles" and pages.profiles.height~=before then UpdatePanelSize() end
+    end
+    local function StopEditing()
+        local row=editingSlot and rows[editingSlot]
+        editingSlot,initialEntry,initialName=nil,nil,nil
+        if row then
+            row.editor:Hide()
+            row.note:SetText("")
         end
     end
-    for slot = 1, Dock.ProfileSlots do
-        local y = 112 + (slot - 1) * 74
-        Divider(page, y)
-        local row = { title = Label(page, "", 14, y + 5, 408, "GameFontNormalSmall") }
-        rows[slot] = row
-        local actions = CreateFrame("Frame", nil, page)
-        local editor = CreateFrame("Frame", nil, page)
-        row.actions, row.editor = actions, editor
-        Place(actions, page, 0, y + 31, panelWidth, 26)
-        Place(editor, page, 0, y + 31, panelWidth, 26)
-        editor:Hide()
-        local field = CreateFrame("EditBox", nil, editor, "InputBoxTemplate")
-        Place(field, editor, 22, 0, 212, 22)
+    local function Cancel()
+        StopEditing()
+        Update()
+    end
+    local function Edit(slot,existing)
+        if not Dock:CanEditFloatingOpacity() then return end
+        local entry=Dock:GetProfileSlot(slot)
+        if (entry~=nil)~=existing then return end
+        StopEditing()
+        editingSlot,initialEntry,initialName=slot,entry,entry and entry.name
+        local row=rows[slot]
+        row.field:SetText(initialName or "")
+        row.note:SetText(initialName and "Rename only; saved settings and time stay the same." or "Enter a name for this setup.")
+        Update()
+        row.field:SetFocus()
+        row.field:HighlightText()
+    end
+    local function SaveName(slot)
+        if editingSlot~=slot then return end
+        if not Dock:CanEditFloatingOpacity() then Cancel() return end
+        local row=rows[slot]
+        local name=row.field:GetText():match("^%s*(.-)%s*$")
+        if name=="" or name:find("[%c|]") then
+            row.note:SetText("Enter a name without line breaks or the | character.")
+            return
+        end
+        local entry=Dock:GetProfileSlot(slot)
+        if entry~=initialEntry or (entry and entry.name~=initialName) then Cancel() return end
+        if entry and name==entry.name then Cancel() return end
+        local update=entry and Dock.RenameProfile or Dock.SaveProfile
+        if update(Dock,slot,name) then Cancel() end
+    end
+
+    local function CanChange(slot,entry,name)
+        return Dock:CanEditFloatingOpacity() and entry~=nil and Dock:GetProfileSlot(slot)==entry
+            and entry.name==name and not Dock:ProfileMatchesCurrent(slot)
+    end
+    local function Change(slot,save)
+        local entry=Dock:GetProfileSlot(slot)
+        local name=entry and entry.name
+        if not CanChange(slot,entry,name) then return end
+        StopEditing()
+        Update()
+        local message=save and ("Replace '%s' in slot %d with your current setup?"):format(name,slot)
+            or ("Load '%s'? Your current setup will be available under Recovery."):format(name)
+        ConfirmProfileChange(message,function()
+            -- A slot can be renamed/replaced, the setup may now match, or
+            -- combat may have started while the confirmation was open.
+            if CanChange(slot,entry,name) then
+                if save then Dock:SaveProfile(slot,name) else Dock:LoadProfile(slot) end
+            end
+            Update()
+        end)
+    end
+
+    -- The native disabled font alone leaves our custom button plates looking active.
+    -- Give available actions a resting theme tint, and inactive ones neutral ink
+    -- and subdued chrome. This is deliberately local to the Profiles page.
+    local function Availability(button,enabled,danger)
+        enabled=not not enabled
+        if button.profileAvailable==enabled then return end
+        button.profileAvailable=enabled
+        button:SetEnabled(enabled)
+        button:SetAlpha(enabled and 1 or .78)
+        if not danger then
+            if not button.profileFill then
+                local fill=button:CreateTexture(nil,"ARTWORK",nil,1)
+                fill:SetPoint("TOPLEFT",button,"TOPLEFT",4,-4)
+                fill:SetPoint("BOTTOMRIGHT",button,"BOTTOMRIGHT",-4,4)
+                Dock.Theme.Color(fill,"SetColorTexture","accent",.75,.51,.28,.26)
+                button.profileFill=fill
+            end
+            button.profileFill:SetShown(enabled)
+        end
+        local label=button:GetFontString()
+        if label then
+            label:SetAlpha(1)
+            if enabled then Dock.Theme.Color(label,"SetTextColor","highlight",1,.9,.74)
+            else Dock.Theme.Color(label,"SetTextColor","profileUnavailable",.69,.69,.69) end
+        end
+    end
+
+    for slot=1,Dock.ProfileSlots do
+        local group=CreateFrame("Frame",nil,page)
+        group:SetSize(panelWidth,50)
+        local title=Label(group,"",14,0,408,"GameFontNormal")
+        title:SetWordWrap(true)
+        title:SetNonSpaceWrap(true)
+        title:SetMaxLines(3)
+        title:SetJustifyV("TOP")
+        local dateLabel=Label(group,"",14,1,408)
+        dateLabel:SetJustifyV("TOP")
+        dateLabel:SetAlpha(.8)
+        dateLabel:SetWordWrap(false)
+        local state=Label(group,"",232,22,190)
+        state:SetHeight(22)
+        state:SetWordWrap(false)
+        local actions=CreateFrame("Frame",nil,group)
+        Place(actions,group,0,20,panelWidth,22)
+        local create=Button(actions,"Save",14,0,60,function() Edit(slot,false) end)
+        local load=Button(actions,"Load",14,0,60,function() Change(slot,false) end)
+        local overwrite=Button(actions,"Save",80,0,60,function() Change(slot,true) end)
+        local rename=UI.quiet(actions,"Rename",146,0,76,function() Edit(slot,true) end)
+
+        local editor=CreateFrame("Frame",nil,group)
+        Place(editor,group,0,20,panelWidth,52)
+        local field=CreateFrame("EditBox",nil,editor,"InputBoxTemplate")
+        Place(field,editor,22,0,212,22)
         field:SetAutoFocus(false)
         field:SetMaxLetters(26)
-        editor:SetScript("OnHide", function() field:ClearFocus() end)
-        local function Cancel()
-            editor:Hide()
-            actions:Show()
-            status:SetText("")
-        end
-        local function Save()
-            local name = field:GetText():match("^%s*(.-)%s*$")
-            if name == "" or name:find("[%c|]") then
-                status:SetText("Enter a name without line breaks or the | character.")
-                return
-            end
-            if Dock:GetProfileName(slot) ~= row.original then Cancel() return end
-            local update = row.original and Dock.RenameProfile or Dock.SaveProfile
-            if not update(Dock, slot, name) then return end
+        field:SetFontObject(GameFontHighlightSmall)
+        Dock.Fonts.Style(field,"menu")
+        editor:SetScript("OnHide",function() field:ClearFocus() end)
+        field:SetScript("OnEnterPressed",function() SaveName(slot) end)
+        field:SetScript("OnEscapePressed",Cancel)
+        local note=Label(editor,"",14,24,408)
+        note:SetHeight(28)
+        UI.primary(editor,"Save",244,0,83,function() SaveName(slot) end)
+        UI.quiet(editor,"Cancel",335,0,87,Cancel)
+        editor:Hide()
+        local rule=group:CreateTexture(nil,"ARTWORK")
+        rule:SetHeight(1)
+        rule:SetPoint("BOTTOMLEFT",group,"BOTTOMLEFT",14,4)
+        rule:SetPoint("BOTTOMRIGHT",group,"BOTTOMRIGHT",-14,4)
+        Dock.Theme.Color(rule,"SetColorTexture","accent",.71,.47,.24,.22)
+        rule:SetShown(slot<Dock.ProfileSlots)
+        rows[slot]={group=group,title=title,dateLabel=dateLabel,state=state,actions=actions,
+            create=create,load=load,overwrite=overwrite,rename=rename,editor=editor,field=field,note=note}
+    end
+
+    local recovery=CreateFrame("Frame",nil,page)
+    recovery:SetSize(panelWidth,92)
+    Divider(recovery,0)
+    Label(recovery,"Recovery",14,7,408,"GameFontNormal")
+    Label(recovery,"Restore the setup from before your last load or reset. Resetting keeps all saved slots.",14,28,408):SetHeight(36)
+    local restore=Button(recovery,"Restore previous setup",14,66,198,function()
+        if not Dock:CanEditFloatingOpacity() or not Dock:HasProfileRecovery() then return end
+        StopEditing()
+        Update()
+        ConfirmProfileChange("Restore the previous setup?",function()
+            if Dock:CanEditFloatingOpacity() and Dock:HasProfileRecovery() then Dock:RestoreProfile() end
             Cancel()
-            Options:Refresh(settings)
-            status:SetText(("Slot %d saved as ‘%s’."):format(slot, name))
+        end)
+    end)
+    local reset=UI.danger(recovery,"Reset to defaults",224,66,198,function()
+        if not Dock:CanEditFloatingOpacity() then return end
+        StopEditing()
+        Update()
+        ConfirmProfileChange("Reset ForeverDock to defaults? Your saved profiles stay available.",function()
+            if Dock:CanEditFloatingOpacity() then Dock:ResetProfile() end
+            Cancel()
+        end)
+    end)
+    local function Move(group,y)
+        group:ClearAllPoints()
+        group:SetPoint("TOPLEFT",page,"TOPLEFT",0,-y)
+    end
+    local function At(group,parent,y)
+        group:ClearAllPoints()
+        group:SetPoint("TOPLEFT",parent,"TOPLEFT",0,-y)
+    end
+    local function ValidMetric(value)
+        return not (issecretvalue and issecretvalue(value))
+            and type(value)=="number" and value>0 and value<100000
+    end
+    local function WidthOf(label,text)
+        -- Only public, addon-owned profile names and dates go through here.
+        local function read(method,...)
+            if not method then return end
+            local ok,value=pcall(method,label,...)
+            if ok and ValidMetric(value) then return math.ceil(value) end
         end
-        field:SetScript("OnEnterPressed", Save)
-        field:SetScript("OnEscapePressed", Cancel)
-        UI.primary(editor, "Save", 244, 0, 83, Save)
-        Button(editor, "Cancel", 335, 0, 87, Cancel)
-        row.edit = Button(actions, "", 14, 0, 155, function()
-            for _, other in ipairs(rows) do other.editor:Hide() other.actions:Show() end
-            row.original = Dock:GetProfileName(slot)
-            actions:Hide()
-            editor:Show()
-            field:SetText(row.original or "")
-            field:SetFocus()
-            field:HighlightText()
-            status:SetText(row.original and "Renaming keeps the saved settings." or "Enter a name for this setup.")
-        end)
-        row.load = UI.primary(actions, "Load", 177, 0, 105, function()
-            local name = Dock:GetProfileName(slot)
-            ConfirmProfileChange(("Load ‘%s’? Your current setup will be available under Recovery."):format(name), function()
-                if Dock:LoadProfile(slot) then status:SetText(("Loaded ‘%s’."):format(name)) end
-            end)
-        end)
-        row.overwrite = UI.danger(actions, "Overwrite", 290, 0, 132, function()
-            local name = Dock:GetProfileName(slot)
-            ConfirmProfileChange(("Replace ‘%s’ in slot %d with your current setup?"):format(name, slot), function()
-                if Dock:GetProfileName(slot) == name and Dock:SaveProfile(slot, name) then
-                    status:SetText(("Updated ‘%s’."):format(name))
+        return read(label.GetUnboundedStringWidthForText,text)
+            or read(label.GetUnboundedStringWidth) or read(label.GetStringWidth)
+    end
+    local function TextLine(label)
+        local _,size=label:GetFont()
+        return math.max(16,math.ceil((ValidMetric(size) and size or 14)*1.25)+2)
+    end
+    local function PlaceHeader(row,title,stamp)
+        local w,gap=408,8
+        row.title:SetText(title)
+        row.title:SetWidth(w)
+        row.title:SetWordWrap(false)
+        row.dateLabel:SetText(stamp or "")
+        row.dateLabel:SetShown(stamp~=nil)
+        row.dateLabel:SetWidth(w)
+        local titleWidth=WidthOf(row.title,title)
+        local dateWidth=stamp and WidthOf(row.dateLabel,stamp)
+        local line=TextLine(row.title)
+        local dateLine=TextLine(row.dateLabel)
+        local dateY=1
+        -- A short name carries its own date, rather than pointing across a
+        -- whole page to a separate column. Overflow stacks the date locally.
+        local inline=stamp and titleWidth and dateWidth and titleWidth+gap+dateWidth+4<=w
+        if inline then
+            row.title:SetWidth(titleWidth+2)
+            row.title:SetHeight(line)
+            row.dateLabel:ClearAllPoints()
+            row.dateLabel:SetPoint("TOPLEFT",row.title,"TOPRIGHT",gap-2,-dateY)
+            row.dateLabel:SetWidth(dateWidth+2)
+        else
+            row.title:SetWordWrap(true)
+            if not titleWidth or titleWidth>w then
+                local h=row.title:GetStringHeight()
+                if ValidMetric(h) then line=math.max(line,math.ceil(h)+2)
+                elseif not titleWidth or titleWidth>w then
+                    -- Old clients without font metrics: allow for long public
+                    -- names without imposing a permanent three-line heading.
+                    local _,size=row.title:GetFont()
+                    local estimate=titleWidth or #title*(ValidMetric(size) and size or 14)
+                    if estimate>w then line=line*3 end
                 end
-            end)
-        end)
-    end
-    Divider(page, 372)
-    page:HookScript("OnHide", function()
-        for _, row in ipairs(rows) do
-            row.editor:Hide()
-            row.actions:Show()
+            end
+            row.title:SetHeight(line)
+            dateY=line
+            row.dateLabel:ClearAllPoints()
+            row.dateLabel:SetPoint("TOPLEFT",row.group,"TOPLEFT",14,-dateY)
         end
-        status:SetText("")
-    end)
-    Label(page, "Recovery", 14, 381, 408, "GameFontNormal")
-    Label(page, "Restore the setup from before your last load or reset. Resetting keeps all saved slots.", 14, 405, 408):SetHeight(36)
-    local restore = Button(page, "Restore previous setup", 14, 451, 198, function()
-        ConfirmProfileChange("Restore the previous setup?", function()
-            if Dock:RestoreProfile() then status:SetText("Previous setup restored.") end
-        end)
-    end)
-    local reset = UI.danger(page, "Reset to defaults", 224, 451, 198, function()
-        ConfirmProfileChange("Reset ForeverDock to defaults? Your saved profiles stay available.", function()
-            if Dock:ResetProfile() then status:SetText("Default settings loaded.") end
-        end)
-    end)
-    pages.profiles.height = 489
-    return function(editable)
-        Refresh(editable)
-        restore:SetEnabled(editable and Dock:HasProfileRecovery())
-        reset:SetEnabled(editable)
-        if not editable then status:SetText(locked)
-        elseif status:GetText() == locked then status:SetText("") end
+        row.dateLabel:SetHeight(dateLine)
+        return stamp and math.max(line,dateY+dateLine) or line
     end
+
+    refresh=function(editable)
+        if activePage~="profiles" or not page:IsVisible() then return end
+        local activeSlot,dirty=Dock:GetActiveProfile()
+        if activeSlot then
+            summary:SetText(dirty and ("Slot %d: unsaved changes"):format(activeSlot)
+                or ("Active profile: slot %d (saved)"):format(activeSlot))
+        else
+            summary:SetText("Current setup: no active profile")
+        end
+        lockNote:SetShown(not editable)
+        local y=99+(not editable and 24 or 0)
+        for slot,row in ipairs(rows) do
+            local entry=Dock:GetProfileSlot(slot)
+            if editingSlot==slot and (not editable or initialEntry~=entry or (entry and entry.name~=initialName)) then StopEditing() end
+            local editing=editingSlot==slot
+            local matches=false
+            if entry then
+                if activeSlot==slot then matches=not dirty
+                else matches=Dock:ProfileMatchesCurrent(slot) end
+            end
+            local title=("Slot %d: %s"):format(slot,entry and entry.name or "Empty")
+            local savedAt=entry and entry.savedAt
+            local stamp=entry and (type(savedAt)=="number" and date("%d %b %Y, %H:%M",savedAt) or "Not recorded")
+            local header=PlaceHeader(row,title,stamp)
+            local state=entry and (slot==activeSlot and (dirty and "Active · Unsaved changes" or "Active · Saved")
+                or matches and "Matches current setup") or nil
+            row.state:SetText(state or "")
+            row.state:SetShown(state~=nil)
+            row.state:ClearAllPoints()
+            local actionY=header+2
+            -- Status shares the button line. Allocate a separate line only
+            -- while the inline naming editor actually needs the whole width.
+            if state and editing then
+                row.state:SetPoint("TOPLEFT",row.group,"TOPLEFT",14,-actionY)
+                row.state:SetWidth(408)
+                actionY=actionY+22
+            else
+                row.state:SetPoint("TOPLEFT",row.group,"TOPLEFT",232,-actionY)
+                row.state:SetWidth(190)
+            end
+            row.state:SetAlpha(slot==activeSlot and 1 or .85)
+            At(row.actions,row.group,actionY)
+            At(row.editor,row.group,actionY)
+            row.actions:SetShown(not editing)
+            row.editor:SetShown(editing)
+            row.create:SetShown(entry==nil)
+            row.load:SetShown(entry~=nil)
+            row.overwrite:SetShown(entry~=nil)
+            row.rename:SetShown(entry~=nil)
+            Availability(row.create,editable and entry==nil)
+            Availability(row.load,editable and entry~=nil and not matches)
+            Availability(row.overwrite,editable and entry~=nil and not matches)
+            Availability(row.rename,editable and entry~=nil)
+            Move(row.group,y)
+            local height=actionY+(editing and 52 or 22)+10
+            row.group:SetHeight(height)
+            y=y+height
+        end
+        Move(recovery,y+4)
+        pages.profiles.height=y+101
+        Availability(restore,editable and Dock:HasProfileRecovery())
+        Availability(reset,editable,true)
+    end
+
+    -- Some setters do not broadcast a general refresh. Re-evaluate all slots
+    -- once a second only on the visible Profiles page, including matches
+    -- while the active dirty indicator is unchanged. Leave name input alone.
+    local elapsedSinceCheck=0
+    page:HookScript("OnUpdate",function(_,elapsed)
+        if activePage~="profiles" or not page:IsVisible() then return end
+        elapsedSinceCheck=elapsedSinceCheck+elapsed
+        if elapsedSinceCheck<1 then return end
+        elapsedSinceCheck=0
+        Update()
+    end)
+    page:HookScript("OnShow",Update)
+    page:HookScript("OnHide",function()
+        elapsedSinceCheck=0
+        StopEditing()
+    end)
+    return refresh
 end
 
 local function BuildQuickPage(page)
@@ -2605,259 +2878,571 @@ local function BuildAssignments(page)
 end
 
 function Options.BuildSituationalFrameSection(parent, role)
+    return Options.BuildPairedUnitFrames(parent, role)
+end
+
+function Options.BuildFrameComparison(parent, targetKey, owner)
     local frames = Dock.SituationalFrames
-    local page = CreateFrame("Frame", nil, parent)
-    Place(page, parent, 0, role and 65 or 42, panelWidth, 1)
-    local section = { frame = page }
-    layoutEditor.sections[role or "standalone"] = section
-    local selected = frames.Entries[1]
-    if role == "healing" then
-        for _, entry in ipairs(frames.Entries) do
-            if entry.role == role then selected = entry break end
-        end
-    end
-    local tabs, blocks, refreshers = {}, {}, {}
+    local player = "situationalPlayer"
+    local targets = {player, targetKey}
+    local names = {[player]="Player", [targetKey]=targetKey=="situationalEnemy" and "Enemy" or "Friendly"}
+    local titles = {[player]="Player", [targetKey]=names[targetKey].." target"}
+    local col = {[player]=136,[targetKey]=282}
+    local colWidth,rowHeight=140,29
+    local page=CreateFrame("Frame",nil,parent)
+    Place(page,parent,0,0,panelWidth,1)
+    local result={frame=page,selected=player}
+    local blocks,topRows={},{}
     local function refresh() Options:Refresh(settings) end
-    local function get(field) return frames:Read(settings, selected.key, field) end
-    local function set(field, v)
-        Dock:SetSituationalFrame(selected.key, field, v)
+    local function get(key,field) return frames:Active(settings,key,field) end
+    local function vertical(key) return get(key,"Orientation")=="vertical" end
+    local function set(key,field,v,y) return Dock:SetSituationalFrame(key,frames:Field(settings,key,field),v,y) end
+    local labels={
+        Mount="Portrait mount",PowerLayout="Resource mode",CaptionWidth="Name width",PowerWidth="Power size",ValuePosition="Health position",
+        Style="Frame style",Orientation="Orientation",PortraitSize="Portrait size",ResourceLeft="Resource side",Visibility="Show frame",Portrait="Portrait",Mirror="Portrait side",
+        Resource="Resource bar",Name="Name display",ShowLevel="Show level",Scale="Overall size",Width="Frame width",
+        Height="Health height",Opacity="Opacity",HealthText="Health text",ResourceText="Resource text",
+        Align="Base alignment",NameAlign="Name alignment",HealthAlign="Health alignment",TextOutline="Text outline",
+        ShowBuffs="Show buffs",ShowDebuffs="Show debuffs",AuraSwipe="Duration swipe",AuraAbove="Aura position",AuraScale="Aura size",
+        Anchor="Vertical anchor",X="Horizontal offset",Y="Vertical offset",KeepNative="Keep WoW target",
+        Attention="Only show when",HealthBelow="Health below",LowHealthPulse="Low health pulse",PulseBelow="Pulse below",
+    }
+    local short={
+        Visibility={combat="In combat",either="Either bar",target="Targeted",offense="Offensive",healing="Support"},
+        Attention={none="No condition",health="Low health",debuff="Debuff",either="HP OR debuff",both="HP AND debuff"},
+        Name={nameplate="Nameplate",inside="Inside",stacked="Two rows",above="Above"},
+        Anchor={layout="Layout",dock="Centre dock",fixed="Fixed"},
+        HealthText={combined="Current + %",percent="Percent",both="Current / max"},Align={auto="Auto"},
+    }
+    short.ResourceText,short.NameAlign,short.HealthAlign=short.HealthText,short.Align,short.Align
+    local percentages={Scale=true,Opacity=true,AuraScale=true,HealthBelow=true,PulseBelow=true}
+    local value=get
+    local function allowed(key,field,editable)
+        local on=get(key,"Visibility")~="off"
+        return editable and (field~="Attention" and field~="LowHealthPulse" and field~="HealthBelow" and field~="PulseBelow" or on)
+            and (field~="HealthBelow" or frames:NeedsHealth(get(key,"Attention")))
+            and (field~="PulseBelow" or get(key,"LowHealthPulse"))
+            and (field~="KeepNative" or not frames:NeedsHealth(get(key,"Attention")))
+            and (field~="ResourceText" or get(key,"Resource"))
+            and (field~="ResourceLeft" or (get(key,"Resource") and get(key,"Orientation")=="vertical"))
+            and ((field~="Mirror" and field~="PortraitSize") or get(key,"Portrait"))
+            and (field~="ShowLevel" or get(key,"Name")~="hidden")
+            and (field~="KeepNative" or (settings.nativeTargetMode or "auto")=="auto")
     end
-    local y = 0
-    local keep, native, previewButton
-    if not role then
-        Label(page, "Native WoW frames", 14, 0, 408, "GameFontNormal")
-        Label(page, "Keep WoW player frame", 14, 28, 180)
-        keep = Switch(page, 200, 27, function() Dock:SetNativeFrame("keepPlayerFrame", not settings.keepPlayerFrame) end)
-        native = FloatingDropdown(page, "WoW target frame", 56, {"auto","keep","hide"},
-            function(v) return (settings.nativeTargetMode or "auto") == v end,
-            function(v) Dock:SetNativeFrame("nativeTargetMode", v) end,
-            {auto="Automatic", keep="Always retain", hide="Always hide"})
-        local help = Label(page, "", 14, 82, 408)
-        help:SetHeight(32)
-        section.help = help
-        Divider(page, 120)
-        Label(page, "Additional frames", 14, 129, 220, "GameFontNormal")
-        previewButton = Button(page, "Preview frame", 278, 127, 144, function()
-            if Options.framePreview then Options.framePreview = nil
-            else Options.framePreview = selected.key end
-            frames:SetPreview(Options.framePreview)
-            refresh()
-        end)
-        y = 158
+    local function Row(host,rows,field,height)
+        local r={frame=CreateFrame("Frame",nil,host),height=height or rowHeight,cells={}}
+        if field then Label(r.frame,labels[field] or field,14,1,118):SetHeight(r.height-2) end
+        rows[#rows+1]=r
+        return r
     end
-    local width = role and 202 or 134
-    local x = 14
-    for _, entry in ipairs(frames.Entries) do
-        if not role or entry.unit == "player" or entry.role == role then
-            local choice = entry
-            tabs[choice] = layoutEditor.Tab(page, choice.label, x, y, width, function()
-                selected = choice
-                if Options.framePreview then
-                    Options.framePreview = get("Visibility") ~= "off" and selected.key or nil
-                    frames:SetPreview(Options.framePreview)
-                end
-                refresh()
+    local function Dropdown(row,key)
+        local m=CreateFrame("DropdownButton",nil,row.frame,"WowStyle1DropdownTemplate")
+        Place(m,row.frame,col[key],3,colWidth,22)
+        row.cells[key]=m
+        return m
+    end
+    local function Menu(host,rows,field,choices,full,available,explain,visibleWhen)
+        local r=Row(host,rows,field)
+        for _,k in ipairs(targets) do
+            local key=k
+
+            local tips=explain and explain(key)
+            local function labelsForFrame()
+                return type(full)=="function" and full(key) or full
+            end
+            local menu=Dropdown(r,key)
+            menu:SetSelectionText(function()
+                local v=value(key,field)
+                if field=="Name" and vertical(key) then return ({plate="Attached tag",nameplate="Nameplate",above="Above",below="Below",hidden="Hidden"})[v] end
+                return short[field] and short[field][v] or labelsForFrame()[v]
             end)
-            x = x + width + 4
+            menu:SetTooltip(function(tooltip)
+                GameTooltip_SetTitle(tooltip,names[key].." - "..labels[field])
+                local selected=value(key,field)
+                tooltip:AddLine(labelsForFrame()[selected] or "",1,1,1,true)
+                if tips then tooltip:AddLine(tips[selected],1,.82,.5,true) end
+            end)
+            menu:SetupMenu(function(_,description)
+                local profile=settings
+                local fullLabels=labelsForFrame()
+                local orientation=get(key,"Orientation")
+                local destination=frames:Field(settings,key,field)
+                local values=type(choices)=="function" and choices(key) or choices
+                for _,v in ipairs(values) do
+                    if tips and (v=="always" or v=="target") then description:CreateDivider() end
+                    local item=description:CreateRadio(fullLabels[v],function(choice) return value(key,field)==choice end,
+                        function(choice)
+                            if profile==settings and editedBar==owner.role and get(key,"Orientation")==orientation and (not visibleWhen or visibleWhen(key))
+                                and allowed(key,field,Dock:CanEditFloatingOpacity()) and (not available or available(choice)) then
+                                set(key,destination,choice)
+                            end
+                        end,v)
+                    if available then item:SetEnabled(available(v)) end
+                    if tips and item.SetTooltip then
+                        item:SetTooltip(function(tooltip) tooltip:AddLine(tips[v],1,1,1,true) end)
+                    end
+                end
+            end)
+        end
+        r.refresh=function(editable)
+            local any=false
+            for key,m in pairs(r.cells) do
+                local show=not visibleWhen or visibleWhen(key)
+                m:SetShown(show)
+                if show then m:Update() end
+                m:SetEnabled(show and allowed(key,field,editable))
+                any=any or show
+            end
+            r.frame:SetShown(any)
+            return any and 0 or -r.height
+        end
+        return r
+    end
+    local function Toggle(host,rows,field,visibleWhen)
+        local r=Row(host,rows,field)
+        for _,k in ipairs(targets) do
+            local key=k
+            r.cells[key]=Switch(r.frame,col[key]+(colWidth-58)/2,3,function()set(key,field,not get(key,field))end)
+        end
+        r.refresh=function(editable)
+            local any=false
+            for key,c in pairs(r.cells) do
+                local show=not visibleWhen or visibleWhen(key)
+                c:SetShown(show)
+                any=any or show
+                Dock.Theme.SetSwitch(c,get(key,field)==true)
+                c:SetEnabled(show and allowed(key,field,editable))
+            end
+            r.frame:SetShown(any)
+            return any and 0 or -r.height
         end
     end
-    y = y + 32
-    local labels = {off="Off", always="Always", target="When targeted", combat="In combat",
-        offense="Follow Offensive", healing="Follow Support", either="Follow either bar"}
-    local menus, menuRows = {}, {}
-    for entry in pairs(tabs) do
-        local modeLabels = Dock.CopyPreferences(labels)
-        if entry.unit == "target" then modeLabels.combat = "In combat with target" end
-        local line = CreateFrame("Frame", nil, page)
-        Place(line, page, 0, y, panelWidth, 24)
-        menuRows[entry] = line
-        menus[entry] = FloatingDropdown(line, "Visibility", 0, frames.Modes[entry.key],
-            function(v) return get("Visibility") == v end, function(v) set("Visibility", v) end, modeLabels)
+    local function Number(host,rows,field,visibleWhen)
+        local r=Row(host,rows,field)
+        for _,k in ipairs(targets) do
+            local key=k
+            r.cells[key]=UI.Counter(r.frame,col[key],3,colWidth,function(delta)set(key,field,get(key,field)+delta)end)
+        end
+        r.refresh=function(editable)
+            local any=false
+            for key,c in pairs(r.cells) do
+                local visible=not visibleWhen or visibleWhen(key)
+                any=any or visible
+                if visibleWhen then
+                    for _,control in ipairs({c.value,c.up,c.down}) do control:SetShown(visible) end
+                end
+                local range=frames:Range(settings,key,frames:Field(settings,key,field))
+                local portrait=field=="PortraitSize"
+                local caption=field=="CaptionWidth"
+                if caption then c.autoSize=math.max(124,get(key,"Width")) end
+                if portrait then c.autoSize=frames:AutoPortraitSize(settings,key) end
+                UI.SetCounter(c,get(key,field),range[1],range[2],percentages[field] and 5 or 10,
+                    percentages[field] and "%" or (range[1]<0 and "signed" or ""),allowed(key,field,editable and visible),
+                    1,portrait and "portrait" or caption and "caption" or nil,
+                    caption and "Auto fits the attached tag to readable names. Enter 96 to 320 for a fixed width." or nil,(portrait or caption) and get(key,field)==0)
+            end
+            if visibleWhen then
+                r.frame:SetShown(any)
+                return any and 0 or -r.height
+            end
+        end
     end
-    local hint = Label(page, "", 14, y + 25, 408)
-    hint:SetHeight(30)
-    local preset = FloatingDropdown(page, "Appearance preset", y + 59,
-        {"classic","compact","minimal","minimalRows","nameplate","custom"},
-        function(v) return frames:Preset(settings, selected.key) == v end,
-        function(v) if v ~= "custom" then set("Appearance", v) end end,
-        {classic="Classic",compact="Compact",minimal="Minimal",minimalRows="Minimal (two rows)",nameplate="Separate nameplate",custom="Custom"},
-        function(v) return v ~= "custom" end)
-    y = y + 90
-    local body, row
-    local function Block(title, open)
-        local header, details = MakeSection(page, nil, 1)
-        local toggle = UI.disclosure(header, title, 14, 3, 408, function()
-            details:SetShown(not details:IsShown())
+    local function Note(host,rows,message,height)
+        local r=Row(host,rows,nil,height)
+        Label(r.frame,message,14,0,408):SetHeight(height)
+    end
+    local function Block(title)
+        local shell,details=MakeSection(page,nil,1)
+        local block={shell=shell,details=details,rows={}}
+        block.toggle=UI.disclosure(shell,title,14,3,408,function()
+            details:SetShown(not details:IsShown()) refresh()
+        end)
+        block.toggle:SetHeight(28)
+        for _,key in ipairs(targets) do
+            Label(details,titles[key],col[key],0,colWidth,"GameFontNormalSmall","CENTER")
+        end
+        blocks[#blocks+1]=block
+        return details,block.rows
+    end
+    local function Arrange(rows,pos,editable)
+        for _,r in ipairs(rows) do
+            r.frame:ClearAllPoints()
+            local extra=r.refresh and r.refresh(editable) or 0
+            local h=r.height+(extra or 0)
+            Place(r.frame,r.frame:GetParent(),0,pos,panelWidth,h)
+            pos=pos+h
+        end
+        return pos
+    end
+    local top=CreateFrame("Frame",nil,page)
+    local headings,headingLabels={},{}
+    local moveLabel=Label(top,"",14,3,118)
+    for _,k in ipairs(targets) do
+        local key=k
+        headingLabels[key]=Label(top,titles[key],col[key],3,colWidth,"GameFontNormalSmall","CENTER")
+        headings[key]=layoutEditor.Tab(top,names[key],col[key],3,colWidth,function()
+            if not Dock:CanEditFloatingOpacity() then return end
+            result.selected=key
+            if Options.framePreviewPair==owner then
+                Options.SetFramePreview(owner,key,key==player and targetKey or player)
+            end
             refresh()
         end)
-        toggle:SetHeight(28)
-        details:SetShown(open == true)
-        blocks[#blocks+1] = {header=header, toggle=toggle, details=details}
-        body, row = details, 0
     end
-    local function Next()
-        row = row + 29
-        body:SetHeight(row)
+    local function Separate()
+        local row=Row(top,topRows,nil,9)
+        Divider(row.frame,4)
     end
-    local function Toggle(label, field)
-        Label(body, label, 14, row+1, 185)
-        local control = Switch(body, 200, row, function() set(field, not get(field)) end)
-        refreshers[#refreshers+1] = function(editable)
-            Dock.Theme.SetSwitch(control, get(field) == true)
-            control:SetEnabled(editable and (field ~= "KeepNative" or (selected.unit == "target"
-                and (settings.nativeTargetMode or "auto") == "auto")))
+    Menu(top,topRows,"Visibility",function(key)
+        if key==player and owner.role=="healing" then
+            return {"healing","either","offense","always","combat","off"}
         end
-        Next()
-    end
-    local function Number(label, field, percent)
-        Label(body, label, 14, row+1, 185)
-        local counter = UI.Counter(body, 200, row, 145, function(delta) set(field, get(field)+delta) end)
-        refreshers[#refreshers+1] = function(editable)
-            local range = frames:Range(settings, selected.key, field)
-            UI.SetCounter(counter, get(field), range[1], range[2], percent and 5 or 10,
-                percent and "%" or (range[1] < 0 and "signed" or ""), editable)
-        end
-        Next()
-    end
-    local function Menu(label, field, choices, names)
-        local menu = FloatingDropdown(body, label, row, choices,
-            function(v) return get(field)==v end, function(v) set(field,v) end, names)
-        refreshers[#refreshers+1] = function(editable)
-            menu:Update()
-            menu:SetEnabled(editable and (field ~= "ResourceText" or get("Resource")))
-        end
-        Next()
-    end
-    Block("Frame elements", true)
-    Menu("Vertical position", "Anchor", layoutEditor.anchors, layoutEditor.anchorNames)
-    Toggle("Show portrait", "Portrait")
-    Toggle("Mirror frame (portrait right)", "Mirror")
-    Toggle("Show mana or resource", "Resource")
-    Menu("Name display", "Name", {"inside","stacked","above","hidden"},
-        {inside="Inside health bar",stacked="Two rows in health bar",above="Separate bar above",hidden="Hidden"})
-    Number("Frame opacity", "Opacity", true)
-    local elements, elementHeight = body, row
-    local retain = CreateFrame("Frame", nil, elements)
-    Place(retain, elements, 0, row, panelWidth, 29)
-    body, row = retain, 0
-    Toggle("Keep WoW target frame", "KeepNative")
-    Block("Size and position")
-    local sizing = body
-    section.selectFrame = function(key)
-        for entry in pairs(tabs) do
-            if entry.key == key then
-                selected = entry
-                sizing:Show()
-                break
-            end
-        end
-    end
-    Number("Overall size", "Scale", true)
-    Number("Frame width", "Width")
-    Number("Health bar height", "Height")
-    Number("Horizontal offset", "X")
-    Number("Vertical offset", "Y")
-    local reset = UI.quiet(body, "Reset position", 200, row, 145, function()
-        Dock:SetSituationalFrame(selected.key, "Position", 0, 0)
+        return frames.Modes[key]
+    end,function(key)
+        return {off="Off",always="Always",target="When targeted",
+            combat=key==player and "In combat" or "In combat with target",
+            offense="Follow Offensive",healing="Follow Support",either="Follow either bar"}
+    end,nil,function(key)
+        local target=key==player and "" or " Requires a "..(key=="situationalEnemy" and "hostile" or "friendly").." target."
+        return {
+            offense="Appears with the Offensive bar."..target,
+            healing="Appears with the Support bar."..target,
+            either="The same player frame follows whichever bar is visible.",
+            always="Always visible, independently of both bars.",
+            target="Appears even when both bars are hidden."..target,
+            combat="Appears in combat independently of both bars."..target,
+            off="Hidden during play and layout editing. Preview frames can still show it for styling.",
+        }
     end)
-    Next()
-    Block("Text and values")
-    local formats = {"none","percent","current","both"}
-    local formatNames = {none="None",percent="Percentage",current="Current",both="Current / maximum"}
-    Menu("Health text", "HealthText", formats, formatNames)
-    Menu("Resource text", "ResourceText", formats, formatNames)
-    Menu("Default / resource alignment", "Align", {"auto","LEFT","CENTER","RIGHT"},
-        {auto="Match portrait side",LEFT="Left",CENTER="Centre",RIGHT="Right"})
-    local alignments = {"auto","LEFT","CENTER","RIGHT"}
-    local alignmentNames = {auto="Automatic",LEFT="Left",CENTER="Centre",RIGHT="Right"}
-    Menu("Name alignment", "NameAlign", alignments, alignmentNames)
-    Menu("Health text alignment", "HealthAlign", alignments, alignmentNames)
-    local alignmentHint = Label(body, "Automatic centres two-row text. On one row, alignment is within each text's own space.", 14, row+1, 408)
-    alignmentHint:SetHeight(30)
-    Next()
-    Next()
-    Block("Buffs and debuffs")
-    Toggle("Show buffs", "ShowBuffs")
-    Toggle("Show debuffs", "ShowDebuffs")
-    Toggle("Place above frame", "AuraAbove")
-    Number("Buff and debuff size", "AuraScale", true)
-    local footer = CreateFrame("Frame", nil, page)
-    Divider(footer,0)
-    Label(footer,"Copy appearance from",14,8,170)
-    local copies = {}
-    for _, entry in ipairs(frames.Entries) do
-        local source = entry.key
-        copies[entry] = UI.quiet(footer, "Copy " .. entry.label,14,34,134,function() set("Appearance",source) end)
+    local notice=Row(top,topRows,nil,0)
+    for _,key in ipairs(targets) do notice.cells[key]=Label(notice.frame,"",col[key],1,colWidth,nil,"CENTER") end
+    notice.refresh=function()
+        local any=false
+        for key,label in pairs(notice.cells) do
+            local mode=get(key,"Visibility")
+            local linked=(mode=="offense" or mode=="healing") and not Dock.Layout.RoleEnabled(settings,mode)
+                or mode=="either" and not Dock.Layout.RoleEnabled(settings,"offense") and not Dock.Layout.RoleEnabled(settings,"healing")
+            label:SetText(linked and "Linked bar is off" or "")
+            label:SetShown(not not linked)
+            any=any or linked
+        end
+        return any and 24 or 0
     end
-    local restore = UI.quiet(footer,"Reset appearance",278,7,144,function() set("Appearance","classic") end)
-    Label(footer,"Position and visibility stay unchanged.",14,62,408)
-    section.refresh = function()
-        local editable = Dock:CanEditFloatingOpacity()
-        local mode = get("Visibility")
-        if not role then
-            Dock.Theme.SetSwitch(keep, settings.keepPlayerFrame == true)
-            keep:SetEnabled(editable)
-            native:Update()
-            native:SetEnabled(editable)
-            section.help:SetText(settings.nativeTargetMode == "hide" and "Hide the WoW target even when no additional frame is visible."
-                or settings.nativeTargetMode == "keep" and "Leave the WoW target frame under WoW or another addon's control."
-                or "Keep the WoW target until a replacement appears. You can also retain it for individual targets.")
-            previewButton:SetText(Options.framePreview and "End preview" or "Preview frame")
-            previewButton:SetEnabled(editable and mode ~= "off")
+    Menu(top,topRows,"Attention",frames.AttentionModes,
+        {none="No condition",health="Low health",debuff="Debuff",either="Health OR debuff",both="Health AND debuff"},nil,function()
+        return {none="No extra condition on Show frame.",health="Health must be strictly below the chosen percentage. Unavailable health keeps the frame visible.",
+            debuff="Any harmful aura WoW exposes, even when aura icons are off. Unavailable debuff data keeps the frame visible.",
+            either="Low health OR a harmful aura. If debuff data is unavailable, use the health threshold.",both="Low health AND a harmful aura. If debuff data is unavailable, use the health threshold."}
+    end)
+    Number(top,topRows,"HealthBelow",function(key)
+        return get(key,"Visibility")~="off" and frames:NeedsHealth(get(key,"Attention"))
+    end)
+    Toggle(top,topRows,"LowHealthPulse")
+    Number(top,topRows,"PulseBelow",function(key)
+        return get(key,"Visibility")~="off" and get(key,"LowHealthPulse")
+    end)
+    local function AttentionNote(message, height, visibleWhen)
+        local row=Row(top,topRows,nil,height)
+        Label(row.frame,message,14,1,408):SetHeight(height-2)
+        row.refresh=function()
+            local visible=visibleWhen()
+            row.frame:SetShown(visible)
+            return visible and 0 or -row.height
         end
-        for entry, tab in pairs(tabs) do
-            tab.indicator:SetShown(entry == selected)
-            menuRows[entry]:SetShown(entry == selected)
-            if entry == selected then menus[entry]:Update() menus[entry]:SetEnabled(editable) end
+    end
+    local function Some(predicate)
+        for _,key in ipairs(targets) do
+            if get(key,"Visibility")~="off" and predicate(key) then return true end
         end
-        local linked = mode == "offense" or mode == "healing" or mode == "either"
-        hint:SetText(mode == "off" and "Choose a visibility setting to enable this frame."
-            or (not role and Options.framePreview == selected.key) and "Drag the selected frame to edit it. The other frame is a reference only."
-            or (role and linked and not frames:Follows(settings, selected, role)) and "Linked to the other layout. Switch layouts to preview this frame."
-            or (mode == "either" and not settings.offenseBarEnabled and not settings.healingBarEnabled) and "Both action bars are off. Choose independent visibility or enable a bar."
-            or ((mode=="offense" or mode=="healing") and not Dock.Layout.RoleEnabled(settings,mode)) and "The linked action bar is off. Enable it or choose independent visibility."
-            or mode=="either" and "Uses the active layout. Both layouts share this frame's offsets."
-            or (mode=="offense" or mode=="healing") and "Appears with the linked layout. Use Edit layout to move it."
-            or (role and "Independent of this layout. Preview and drag it on the Unit frames page."
-                or "Independent of situational bars. Select Preview frame to drag it."))
-        preset:Update()
-        preset:SetEnabled(editable)
-        reset:SetEnabled(editable)
-        restore:SetEnabled(editable)
-        for _, fn in ipairs(refreshers) do fn(editable) end
-        local individual = selected.unit == "target" and (settings.nativeTargetMode or "auto") == "auto"
-        retain:SetShown(individual)
-        elements:SetHeight(elementHeight + (individual and 29 or 0))
-        local pos = y
-        for _, block in ipairs(blocks) do
-            local open = block.details:IsShown()
-            block.toggle:SetExpanded(open)
-            local h = 34 + (open and block.details:GetHeight()+5 or 0)
-            block.header:ClearAllPoints()
-            Place(block.header,page,0,pos,panelWidth,h)
-            pos = pos + h
-        end
-        footer:ClearAllPoints()
-        Place(footer,page,0,pos,panelWidth,90)
-        local left = 14
-        for _, entry in ipairs(frames.Entries) do
-            local copy = copies[entry]
-            copy:SetShown(entry ~= selected)
-            if entry ~= selected then
-                copy:ClearAllPoints()
-                Place(copy,footer,left,34,196,22)
-                copy:SetEnabled(editable)
-                left = left + 208
+        return false
+    end
+    AttentionNote("Show frame still applies; previews ignore conditions. If debuff data is unavailable, HP OR/AND uses health only; Debuff-only shows. If health is unavailable, show.",82,
+        function()return Some(function(key)return get(key,"Attention")~="none" end)end)
+    AttentionNote("Low-health visibility limits aura tooltips. HP OR debuff allows them with a known debuff. Automatic retains health-gated WoW targets.",56,
+        function()return Some(function(key)return frames:NeedsHealth(get(key,"Attention")) end)end)
+    AttentionNote("Preview shows both frames and a pulse example. Pulse is independent of visibility.",34,
+        function()return Some(function(key)return get(key,"LowHealthPulse") end)end)
+    Separate()
+    Menu(top,topRows,"Orientation",{"horizontal","vertical"},{horizontal="Horizontal",vertical="Vertical"})
+    Menu(top,topRows,"Style",{"classic","modern"},{classic="Classic",modern="Modern"})
+    local function horizontal(key) return not vertical(key) end
+    Separate()
+    Toggle(top,topRows,"Portrait",horizontal)
+    Toggle(top,topRows,"Resource",horizontal)
+    Toggle(top,topRows,"ShowLevel")
+    Separate()
+    Menu(top,topRows,"Mirror",{false,true},{[false]="Left",[true]="Right"},nil,nil,horizontal)
+    Menu(top,topRows,"Mount",{"top","bottom","hidden"},{top="Mounted top",bottom="Mounted bottom",hidden="Hidden"},nil,nil,vertical)
+    Menu(top,topRows,"PowerLayout",{"attached","separate","bottom","hidden"},
+        {attached="Attached strip",separate="Separate",bottom="Bottom bar",hidden="Hidden"},nil,nil,vertical)
+    Menu(top,topRows,"ResourceLeft",{false,true},{[false]="Right",[true]="Left"},nil,nil,function(key)
+        return vertical(key) and get(key,"Resource") and get(key,"PowerLayout")~="bottom"
+    end)
+    Separate()
+    for _,f in ipairs({"Scale","Width","Height"}) do Number(top,topRows,f) end
+    Number(top,topRows,"PowerWidth",function(key)return vertical(key) and get(key,"Resource")end)
+    Number(top,topRows,"PortraitSize")
+    Number(top,topRows,"Opacity")
+    Separate()
+    -- Each button copies FROM the named frame TO its column. Full appearance
+    -- only: the destination's visibility, position, anchor and native policy stay.
+    local copyRow=Row(top,topRows,"Copy from")
+    for _,k in ipairs(targets) do
+        local key=k
+        local source=key==player and targetKey or player
+        copyRow.cells[key]=UI.quiet(copyRow.frame,"Copy "..names[source],col[key],3,colWidth,function()
+            if not Dock:CanEditFloatingOpacity() then return end
+            local plan=frames:TargetCopyPlan(settings,source,key,"full")
+            if plan and #plan.fields>0 then
+                Dock:CopyTargetAppearance(source,key,"full",plan)
+                refresh()
             end
+        end)
+    end
+    local copyHint=Label(copyRow.frame,"Choose the same orientation to copy.",136,1,286)
+    copyRow.refresh=function(editable)
+        local same=vertical(player)==vertical(targetKey)
+        copyHint:SetShown(not same)
+        for key,c in pairs(copyRow.cells) do
+            c:SetShown(same)
+            local source=key==player and targetKey or player
+            local plan=frames:TargetCopyPlan(settings,source,key,"full")
+            local different=plan and #plan.fields>0
+            c:SetText(different and ("Copy "..names[source]) or "Already matches")
+            c:SetEnabled(editable and not not different)
         end
-        section.height = pos + 90
+    end
+    local undoRow=Row(top,topRows,nil,0)
+    local undo=UI.quiet(undoRow.frame,"Undo copy",14,2,118,function()
+        local key=Dock:TargetCopyUndoInfo()
+        if key==player or key==targetKey then Dock:UndoTargetAppearanceCopy() refresh()end
+    end)
+    local undoHint=Label(undoRow.frame,"",136,1,286)
+    undoRow.refresh=function(editable)
+        local key,count,skipped=Dock:TargetCopyUndoInfo()
+        local available=(key==player or key==targetKey) and count>0
+        undoRow.frame:SetShown(not not available)
+        undo:SetEnabled(editable and available)
+        undoHint:SetText(available and ("Copied to "..names[key]..(skipped>0 and "; later edits kept." or ".")) or "")
+        return available and 27 or 0
+    end
+    local resetStyle=Row(top,topRows,"Reset look")
+    for _,k in ipairs(targets) do
+        local key=k
+        resetStyle.cells[key]=UI.quiet(resetStyle.frame,"Reset",col[key],3,colWidth,function()
+            local profile=settings
+            ConfirmProfileChange("Reset "..names[key].." "..get(key,"Orientation").." appearance and sizes? Position and visibility stay.",
+                function()if profile==settings then set(key,"ResetAppearance",true)end end)
+        end)
+    end
+    resetStyle.refresh=function(editable)
+        for _,c in pairs(resetStyle.cells) do c:SetEnabled(editable) end
+    end
+
+    local body,rows=Block("Text and values")
+    Menu(body,rows,"Name",function(key)
+        return vertical(key) and {"plate","nameplate","above","below","hidden"} or {"inside","stacked","nameplate","above","hidden"}
+    end,function(key)
+        if vertical(key) then return {plate="Attached name tag",nameplate="Nameplate (upright letters)",above="Above frame",below="Below frame",hidden="Hidden"} end
+        return {inside="Inside health bar",stacked="Two rows in health bar",nameplate="Nameplate (top edge)",above="Separate bar above",hidden="Hidden"}
+    end)
+    Number(body,rows,"CaptionWidth",function(key)
+        return vertical(key) and get(key,"Name")~="hidden" and get(key,"Name")~="nameplate"
+    end)
+    local formats={"none","percent","current","both"}
+    local formatNames={none="None",percent="Percentage",current="Current",both="Current / maximum"}
+    formatNames.combined="Current + percentage"
+    Menu(body,rows,"HealthText",{"none","percent","current","both","combined"},formatNames)
+    Menu(body,rows,"ValuePosition",{"auto","inside","below"},{auto="Automatic",inside="Inside",below="Below"},nil,nil,
+        function(key)return vertical(key) and get(key,"HealthText")~="none" end)
+    Menu(body,rows,"ResourceText",formats,formatNames)
+    Menu(body,rows,"TextOutline",{"auto","none","OUTLINE","THICKOUTLINE"},
+        {auto="Default",none="None",OUTLINE="Outline",THICKOUTLINE="Thick outline"},nil,
+        function()return {
+            auto="Keep original text styling, including font settings and the standard Nameplate outline.",
+            none="Remove text outlines from this frame.",
+            OUTLINE="Outline all name, health and resource text in this frame.",
+            THICKOUTLINE="Apply a thicker outline to all text in this frame.",
+        }end)
+    local aligns={"auto","LEFT","CENTER","RIGHT"}
+    Menu(body,rows,"Align",aligns,{auto="Automatic",LEFT="Left",CENTER="Centre",RIGHT="Right"})
+    local alignNames={auto="Automatic",LEFT="Left",CENTER="Centre",RIGHT="Right"}
+    Menu(body,rows,"NameAlign",aligns,alignNames)
+    Menu(body,rows,"HealthAlign",aligns,alignNames)
+    Note(body,rows,"Auto follows the portrait side and centres vertical or two-row text.",32)
+    body,rows=Block("Buffs and debuffs")
+    Toggle(body,rows,"ShowBuffs")
+    Toggle(body,rows,"ShowDebuffs")
+    Toggle(body,rows,"AuraSwipe")
+    Menu(body,rows,"AuraAbove",{false,true},function(key)
+        if get(key,"Orientation")=="vertical" then return {[false]="Right",[true]="Left"} end
+        return {[false]="Below",[true]="Above"}
+    end)
+    Number(body,rows,"AuraScale")
+    body,rows=Block("Position")
+    local positionDetails=body
+    Menu(body,rows,"Anchor",layoutEditor.anchors,layoutEditor.anchorNames)
+    Number(body,rows,"X")
+    Number(body,rows,"Y")
+    local reset=Row(body,rows,"Reset position")
+    for _,k in ipairs(targets) do
+        local key=k
+        reset.cells[key]=UI.quiet(reset.frame,"Reset",col[key],3,colWidth,function()set(key,"Position",0,0)end)
+    end
+    reset.refresh=function(editable)for _,c in pairs(reset.cells)do c:SetEnabled(editable)end end
+    local nativeRow=Row(body,rows,"KeepNative")
+    Label(nativeRow.frame,"-",col[player],3,colWidth,nil,"CENTER")
+    local keepTarget=Switch(nativeRow.frame,col[targetKey]+(colWidth-58)/2,3,
+        function()set(targetKey,"KeepNative",not get(targetKey,"KeepNative"))end)
+    nativeRow.refresh=function(editable)
+        Dock.Theme.SetSwitch(keepTarget,get(targetKey,"KeepNative")==true)
+        keepTarget:SetEnabled(allowed(targetKey,"KeepNative",editable))
+    end
+    local nativeHint=Row(body,rows,nil,38)
+    local nativeText=Label(nativeHint.frame,"",14,0,408)
+    nativeText:SetHeight(38)
+    nativeHint.refresh=function()
+        nativeText:SetText(frames:NeedsHealth(get(targetKey,"Attention"))
+            and "Automatic retains the WoW target with health conditions. Your saved toggle applies again without a health condition."
+            or "Keep WoW target is editable when native target mode is Automatic.")
+    end
+    result.selectFrame=function(key)
+        if key==player or key==targetKey then
+            result.selected=key
+            positionDetails:Show()
+        end
+    end
+    result.partner=function(key)return key==player and targetKey or player end
+    result.refresh=function()
+        local editable=Dock:CanEditFloatingOpacity()
+        local previewing=Options.framePreviewPair==owner
+        moveLabel:SetText(previewing and "Move in preview" or "")
+        for key,button in pairs(headings) do
+            headingLabels[key]:SetShown(not previewing)
+            button:SetShown(previewing)
+            button.indicator:SetShown(previewing and key==result.selected)
+            button:SetText(previewing and key==result.selected and names[key].." (move)" or titles[key])
+            button:SetEnabled(editable)
+        end
+        top:ClearAllPoints()
+        local y=Arrange(topRows,30,editable)
+        Place(top,page,0,0,panelWidth,y)
+        y=y+4
+        for _,block in ipairs(blocks)do
+            block.shell:ClearAllPoints()
+            local expanded=block.details:IsShown()
+            block.toggle:SetExpanded(expanded)
+            local h=Arrange(block.rows,24,editable and expanded)
+            block.details:SetHeight(h)
+            h=34+(expanded and h+4 or 0)
+            Place(block.shell,page,0,y,panelWidth,h)
+            y=y+h
+        end
+        result.height=y
+        page:SetHeight(y)
+    end
+    return result
+end
+
+-- The same pair is used in the main page and in both existing layout
+-- contexts (including the click-in-world inspector).
+function Options.BuildPairedUnitFrames(parent,role)
+    local page=CreateFrame("Frame",nil,parent)
+    Place(page,parent,0,layoutEditor.componentTop,panelWidth,1)
+    local section={frame=page,role=role}
+    local targetKey=role=="healing" and "situationalFriendly" or "situationalEnemy"
+    local grid=Options.BuildFrameComparison(page,targetKey,section)
+    local previewRow=CreateFrame("Frame",nil,page)
+    local preview=UI.quiet(previewRow,"Preview frames",14,3,130,function()
+        if Options.framePreviewPair==section then
+            Options.StopFramePreview()
+        else
+            Options.SetFramePreview(section,grid.selected,grid.partner(grid.selected))
+        end
+        Options:Refresh(settings)
+    end)
+    local switching=UI.quiet(previewRow,"Bar switching settings",220,3,202,function()
+        CloseOpacityRules()
+        layoutEditor.view="bar"
+        visibilityControls:Show()
+        Options:Refresh(settings)
+        local scroll=pages.combat.scroll
+        scroll:UpdateScrollChildRect()
+        scroll:SetVerticalScroll(scroll:GetVerticalScrollRange())
+    end)
+    local hint=Label(previewRow,"",153,0,269)
+    hint:SetHeight(34)
+    local native,details=MakeSection(page,nil,190)
+    local nativeToggle=UI.disclosure(native,"Native WoW frames",14,3,408,function()
+        details:SetShown(not details:IsShown()) Options:Refresh(settings)
+    end)
+    nativeToggle:SetHeight(28)
+    Label(details,"Keep WoW player frame",14,0,180)
+    local keep=Switch(details,200,0,function()Dock:SetNativeFrame("keepPlayerFrame",not settings.keepPlayerFrame)end)
+    local target=FloatingDropdown(details,"WoW target frame",28,{"auto","keep","hide"},
+        function(v)return (settings.nativeTargetMode or "auto")==v end,
+        function(v)Dock:SetNativeFrame("nativeTargetMode",v)end,
+        {auto="Automatic",keep="Always retain",hide="Always hide"})
+    local help=Label(details,"",14,55,408)
+    help:SetHeight(55)
+    Label(details,"Battleground flag carriers",14,120,180)
+    local mover=Dock.FlagCarriers
+    local carrier=UI.Counter(details,200,119,120,function(step)
+        Dock:SetFlagCarrierOffset(mover:GetOffset(settings)+step)
+    end)
+    local carrierReset=UI.quiet(details,"Default",335,119,87,function()Dock:SetFlagCarrierOffset(0)end)
+    local carrierHint=Label(details,"",14,150,408)
+    carrierHint:SetHeight(36)
+    section.selectFrame=grid.selectFrame
+    section.refresh=function()
+        local editable=Dock:CanEditFloatingOpacity()
+        local previewing=Options.framePreviewPair==section
+        previewRow:ClearAllPoints()
+        Place(previewRow,page,0,0,panelWidth,37)
+        preview:SetText(previewing and "End preview" or "Preview frames")
+        preview:SetEnabled(editable or previewing)
+        local showLink=editable and not previewing and not Options.layoutPreview
+        switching:SetShown(not not showLink)
+        hint:SetShown(not showLink)
+        hint:SetText(not editable and "Finish combat or Edit Mode to preview."
+            or previewing and "Click a column heading to choose which frame to drag."
+            or "Preview both frames separately from the layout.")
+        grid.refresh()
+        grid.frame:ClearAllPoints()
+        Place(grid.frame,page,0,37,panelWidth,grid.height)
+        local y=37+grid.height+4
+        Dock.Theme.SetSwitch(keep,settings.keepPlayerFrame==true)
+        keep:SetEnabled(editable)
+        target:Update() target:SetEnabled(editable)
+        help:SetText(settings.nativeTargetMode=="hide" and "Hide the WoW target even when no additional frame is visible."
+            or settings.nativeTargetMode=="keep" and "Leave the WoW target frame under WoW or another addon's control."
+            or "Keep the WoW target until a replacement appears. Individual targets can also retain it.")
+        local x=mover:GetOffset(settings)
+        UI.SetCounter(carrier,x,mover.Range[1],mover.Range[2],10,"signed",editable)
+        carrierReset:SetEnabled(editable and x~=0)
+        carrierHint:SetText(mover:Hint())
+        native:ClearAllPoints()
+        nativeToggle:SetExpanded(details:IsShown())
+        local h=34+(details:IsShown() and 190 or 0)
+        Place(native,page,0,y,panelWidth,h)
+        section.height=y+h
         page:SetHeight(section.height)
-        if not role then pages.units.height = section.height + 42 end
+    end
+    layoutEditor.sections[role]=section
+    return section
+end
+
+function Options:CancelFramePreview()
+    local section=self.framePreviewPair
+    self.framePreview,self.framePreviewPair=nil,nil
+    if section and panel and panel:IsShown() then
+        section.refresh()
+        UpdatePanelSize()
     end
 end
 
 function layoutEditor.Tab(parent, text, x, y, width, click)
-    local button = Button(parent, text, x, y, width, click, parent == layoutEditor.setup and "tab" or "secondary")
+    local button = Button(parent, text, x, y, width, click, (parent == layoutEditor.setup or parent == layoutEditor.roleHeader) and "tab" or "secondary")
     local marker = button:CreateTexture(nil, "OVERLAY")
     marker:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 5, 2)
     marker:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -5, 2)
@@ -2870,16 +3455,16 @@ end
 function layoutEditor.BuildLoot(editor)
     local page = CreateFrame("Frame", nil, editor)
     layoutEditor.loot = page
-    Place(page, editor, 0, 65, panelWidth, 410)
+    Place(page, editor, 0, layoutEditor.componentTop, panelWidth, 410)
     local function config() return Dock.LootRolls:Config(editedBar) end
     local function refresh() Options:Refresh(settings) end
     local modes = { auto = "With situational bars", always = "Always", off = "Off" }
     local places = { tooltip = "Above tooltip area", tracker = "Above quest tracker", chat = "Above chat",
         left = "Left of layout", right = "Right of layout", custom = "Custom position", native = "WoW default" }
-    local mode = FloatingDropdown(page, "Manage loot rolls", 0, { "auto", "always", "off" },
+    local mode = FloatingDropdown(page, "Loot mode (global)", 0, { "auto", "always", "off" },
         function(v) return (settings.lootMode or "auto") == v end,
         function(v) settings.lootMode = v refresh() end, modes)
-    Label(page, "Always also works when both situational bars are off.", 14, 27, 408)
+    Label(page, "Always works with both bars off. Placement starts shared.", 14, 27, 408)
     Label(page, "Separate Support placement", 14, 57, 215)
     local separate = Switch(page, 246, 56, function()
         if not settings.lootSeparate and not settings.lootSupport then
@@ -2896,9 +3481,9 @@ function layoutEditor.BuildLoot(editor)
             local c = config()
             if c.place ~= v then c.place, c.x, c.y = v, 0, 0 end
             refresh()
-        end, places)
+        end, places, nil, nil, true)
     local fields = {
-        { "scale", "Scale", 50, 150, 5, "%" }, { "gap", "Gap", 0, 100, 5, "" },
+        { "scale", "Scale", 25, 200, 5, "%" }, { "gap", "Gap", 0, 200, 5, "" },
         { "x", "Horizontal offset", -3000, 3000, 10, "signed" },
         { "y", "Vertical offset", -2000, 2000, 10, "signed" },
     }
@@ -2938,85 +3523,124 @@ function layoutEditor.BuildLoot(editor)
             local enabled = c.place ~= "native" and (field[1] ~= "gap" or c.place ~= "custom")
             UI.SetCounter(field.control, c[field[1]], field[3], field[4], field[5], field[6], enabled)
         end
-        help:SetText(active and "Use Edit layout and drag the sample stack to set a custom position. Open rolls stay put until the stack clears."
+        help:SetText(active and "Use Preview & arrange and drag the sample stack to set a custom position. Open rolls stay put until the stack clears."
             or "WoW controls this stack. Choose Always and a placement to preview rolls without situational bars.")
     end
 end
 
-local function BuildCombatPage(page, groups)
-    Label(page, "General visibility", 14, 42, 280, "GameFontNormal")
+local function BuildCombatPage(root, groups)
+    local page = CreateFrame("Frame", nil, root)
+    page:SetAllPoints(root)
+    layoutEditor.roleHeader = page
     for index, role in ipairs({ "offense", "healing" }) do
-        local x = index == 1 and 14 or 224
-        Label(page, floatingNames[role] .. " bar", x, 73, 112)
-        enableBars[role] = Switch(page, x + 118, 72, function()
-            if Dock:SetSituationalBarEnabled(role, not Dock.Layout.RoleEnabled(settings, role)) and Options.layoutPreview then
-                Options.SetLayoutPreview(Options.layoutPreview)
-            end
-        end)
+        local tab = layoutEditor.Tab(page, floatingNames[role], 14 + (index-1)*205, 42, 203,
+            function() EditFloatingBar(role) end)
+        tab:SetHeight(29)
+        layoutEditor.tabs[role] = tab
     end
-    visibilityControls = CreateFrame("Frame", nil, page)
-    visibilityControls:SetAllPoints(page)
-    floatingDisplayDropdown = FloatingDropdown(visibilityControls, "Visibility mode", 102,
-        { "targets", "always", "rules", "offense", "healing" }, function(value) return settings.floatingDisplay == value end,
-        function(value) Dock:SetFloatingDisplay(value) end, floatingDisplayLabels, function(value)
-            return value == "always" or value == "targets" or (value == "rules" and settings.offenseBarEnabled ~= settings.healingBarEnabled)
-                or Dock.Layout.RoleEnabled(settings, value)
-        end)
-    targetRules = CreateFrame("Frame", nil, visibilityControls)
-    targetRules:SetAllPoints(visibilityControls)
-    Divider(targetRules, 134)
-    Label(targetRules, "Living enemy", 14, 139, 408, "GameFontNormal")
-    layoutEditor.activation = FloatingDropdown(targetRules, "Enemy activation", 164,
-        { "follow", "combat", "enemy" },
-        function(value) return settings.floatingActivation == value end,
-        function(value) Dock:SetFloatingActivation(value) end,
-        { follow = "Follow Centre dock", combat = "In combat only", enemy = "Combat or living enemy" })
-    layoutEditor.activationHint = Label(targetRules, "", 14, 217, 408)
-    Divider(targetRules, 243)
-    Label(targetRules, "Friendly target (including yourself)", 14, 248, 408, "GameFontNormal")
-    Label(targetRules, "Selecting a friendly unit works even outside combat.", 14, 299, 408)
-    for index, target in ipairs({ "enemy", "friendly" }) do
-        local label = target == "enemy" and "Bar for enemies" or "Bar for friendlies"
-        targetDropdowns[target] = FloatingDropdown(targetRules, label, index == 1 and 192 or 273,
-            { "offense", "healing", "none" },
-            function(value) return settings.floatingTargets[target] == value end,
-            function(value) Dock:SetFloatingTarget(target, value) end, nil,
-            function(value) return value == "none" or Dock.Layout.RoleEnabled(settings, value) end, true)
-    end
-    Divider(targetRules, 325)
-    Label(targetRules, "In combat without a matching target", 14, 330, 408, "GameFontNormal")
-    Label(targetRules, "Applies when your target dies, you clear it or you have no target.", 14, 352, 408)
-    layoutEditor.fallback = FloatingDropdown(targetRules, "What to show", 379,
-        { "none", "offense", "healing", "last" },
-        function(value)
-            local c = settings.floatingCombat
-            return value == (c.offense and (c.healing and "last" or "offense") or (c.healing and "healing" or "none"))
-        end, function(value) Dock:SetFloatingCombat(value) end,
-        { none = "Hide both bars", offense = "Show Offensive", healing = "Show Support", last = "Keep last active bar" })
-    visibilityHint = Label(page, "", 14, 224, 408)
-    visibilityHint:SetHeight(36)
-    visibilityHint:SetJustifyV("TOP")
-    layoutEditor.setup = CreateFrame("Frame", nil, page)
-    Divider(layoutEditor.setup, 0)
-    Label(layoutEditor.setup, "Layout editor", 14, 7, 184, "GameFontNormal")
-    UI.link(layoutEditor.setup, "Configure cooldowns & timers", 205, 4, 217, function() SetPage("timers") end)
-    for index, role in ipairs({ "offense", "healing" }) do
-        layoutEditor.tabs[role] = layoutEditor.Tab(layoutEditor.setup, floatingNames[role],
-            14 + (index - 1) * 204, 32, 204, function() EditFloatingBar(role) end)
-    end
-    floatingEditor = CreateFrame("Frame", nil, layoutEditor.setup)
-    floatingEditor:SetPoint("TOPLEFT", layoutEditor.setup, "TOPLEFT", 0, -65)
-    floatingEditor:SetPoint("BOTTOMRIGHT", layoutEditor.setup, "BOTTOMRIGHT")
-    layoutEditor.reset = UI.quiet(floatingEditor, "Reset group position", 14, 5, 128, function()
-        Dock:SetSituationalGroup(editedBar, "position", 0, 0)
+    local position = CreateFrame("Frame", nil, page)
+    Place(position, page, 0, 108, panelWidth, 64)
+    position:Hide()
+    layoutEditor.position = position
+    layoutEditor.positionToggle = UI.disclosure(page, "Layout position & scale", 14, 77, 220, function()
+        position:SetShown(not position:IsShown())
+        Options:Refresh(settings)
     end)
-    Label(floatingEditor, "Follow dock", 147, 8, 76)
-    layoutEditor.follow = Switch(floatingEditor, 222, 4, function()
-        Dock:SetSituationalGroup(editedBar, "follow", settings[editedBar .. "FollowDock"] == false)
-    end)
-    combatGrid.editToggle = UI.primary(floatingEditor, "Edit layout", 284, 5, 138, function()
+    layoutEditor.positionToggle:SetHeight(26)
+    combatGrid.editToggle = UI.primary(page, "Preview & arrange", 242, 77, 180, function()
         if Options.SetLayoutPreview(editedBar) then Options:Refresh(settings) end
     end)
+    combatGrid.editToggle:SetHeight(26)
+    layoutEditor.reset = UI.quiet(position, "Reset layout position", 14, 34, 198, function()
+        Dock:SetSituationalGroup(editedBar,"position",0,0)
+    end)
+    layoutEditor.reset:HookScript("OnEnter",function(self)
+        GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
+        GameTooltip:SetText("Reset whole layout position")
+        GameTooltip:AddLine("Resets the selected layout's group offset. Keeps its scale, individual offsets and visibility.",1,1,1,true)
+        GameTooltip:Show()
+    end)
+    layoutEditor.reset:HookScript("OnLeave",function(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end)
+    Label(position, "Follow centre dock", 14, 4, 144)
+    layoutEditor.follow = Switch(position, 158, 3, function()
+        Dock:SetSituationalGroup(editedBar,"follow",settings[editedBar.."FollowDock"]==false)
+    end)
+    Label(position, "Layout scale", 224, 4, 96)
+    layoutEditor.setup=CreateFrame("Frame",nil,page)
+    floatingEditor=CreateFrame("Frame",nil,layoutEditor.setup)
+    floatingEditor:SetPoint("TOPLEFT",layoutEditor.setup,"TOPLEFT",0,0)
+    floatingEditor:SetPoint("BOTTOMRIGHT",layoutEditor.setup,"BOTTOMRIGHT")
+
+    -- Shared rules travel with the action bar inspector, independently of
+    -- the enabled-only controls and the optional opacity rule editor.
+    local section = CreateFrame("Frame", nil, floatingEditor)
+    layoutEditor.visibility = section
+    local details = CreateFrame("Frame", nil, section)
+    visibilityControls = details
+    Place(details, section, 0, 32, panelWidth, 1)
+    details:Hide()
+    local toggle = UI.disclosure(section, "Bar visibility & switching", 14, 0, 408, function()
+        details:SetShown(not details:IsShown())
+        Options:Refresh(settings)
+        if details:IsShown() then
+            local side = layoutEditor.side
+            local scroll = side and side.content == floatingEditor and side.scroll or pages.combat.scroll
+            scroll:UpdateScrollChildRect()
+            local bottom, edge = details:GetBottom(), scroll:GetBottom()
+            if bottom and edge and bottom < edge then
+                scroll:SetVerticalScroll(math.min(scroll:GetVerticalScrollRange(), scroll:GetVerticalScroll() + edge - bottom + 6))
+            end
+        end
+    end)
+    layoutEditor.activationToggle = toggle
+    toggle:SetHeight(26)
+    visibilityHint = Label(toggle, "", 198, 3, 184, nil, "RIGHT")
+    Label(details, "These settings apply to both action bars. Unit frames have separate visibility settings.", 14, 0, 408):SetHeight(38)
+    floatingDisplayDropdown=FloatingDropdown(details,"Visibility mode",43,
+        {"targets","always","rules","offense","healing"},function(value)return settings.floatingDisplay==value end,
+        function(value)Dock:SetFloatingDisplay(value)end,floatingDisplayLabels,function(value)
+            return value=="always" or value=="targets" or (value=="rules" and settings.offenseBarEnabled~=settings.healingBarEnabled)
+                or Dock.Layout.RoleEnabled(settings,value)
+        end,true)
+    floatingDisplayDropdown:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Visibility mode")
+        GameTooltip:AddLine("Automatic switches bars by target and combat. Always show both shows only enabled bars. Offensive only and Support only keep one bar visible.", 1, 1, 1, true)
+        GameTooltip:AddLine("Opacity rules only requires exactly one enabled bar and uses its rules instead of target switching.", 1, .8, .4, true)
+        GameTooltip:Show()
+    end)
+    floatingDisplayDropdown:HookScript("OnLeave", function(self)
+        if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    end)
+    targetRules=CreateFrame("Frame",nil,details)
+    Place(targetRules,details,0,75,panelWidth,266)
+    layoutEditor.activation=FloatingDropdown(targetRules,"Enemy activation",0,{"follow","combat","enemy"},
+        function(v)return settings.floatingActivation==v end,function(v)Dock:SetFloatingActivation(v)end,
+        {follow="Follow Centre dock",combat="In combat only",enemy="Combat or living enemy"})
+    targetDropdowns.enemy=FloatingDropdown(targetRules,"Enemy target",28,{"offense","healing","none"},
+        function(v)return settings.floatingTargets.enemy==v end,function(v)Dock:SetFloatingTarget("enemy",v)end,nil,
+        function(v)return v=="none" or Dock.Layout.RoleEnabled(settings,v)end,true)
+    layoutEditor.activationHint=Label(targetRules,"",14,55,408)
+    layoutEditor.activationHint:SetHeight(32)
+    Divider(targetRules,91)
+    targetDropdowns.friendly=FloatingDropdown(targetRules,"Friendly target",99,{"offense","healing","none"},
+        function(v)return settings.floatingTargets.friendly==v end,function(v)Dock:SetFloatingTarget("friendly",v)end,nil,
+        function(v)return v=="none" or Dock.Layout.RoleEnabled(settings,v)end,true)
+    Label(targetRules,"Includes selecting yourself, even outside combat.",14,126,408):SetHeight(26)
+    Divider(targetRules,155)
+    layoutEditor.fallback=FloatingDropdown(targetRules,"No match in combat",163,{"none","offense","healing","last"},
+        function(v)
+            local c=settings.floatingCombat
+            return v==(c.offense and (c.healing and "last" or "offense") or (c.healing and "healing" or "none"))
+        end,function(v)Dock:SetFloatingCombat(v)end,
+        {none="Hide both bars",offense="Show Offensive",healing="Show Support",last="Keep last active bar"})
+    layoutEditor.fallbackHint=Label(targetRules,"",14,190,408)
+    layoutEditor.fallbackHint:SetHeight(36)
+    layoutEditor.crossRouteHint=Label(targetRules,"",14,228,408)
+    layoutEditor.crossRouteHint:SetHeight(38)
+    layoutEditor.related = UI.link(page, "Cooldowns & timers >", 14, 0, 192, function() SetPage("timers") end)
     local toolbar = CreateFrame("Frame", nil, Dock.Canvas)
     layoutEditor.toolbar = toolbar
     toolbar:Hide()
@@ -3032,7 +3656,7 @@ local function BuildCombatPage(page, groups)
     toolbar:SetScript("OnHide", function(self) self:StopMovingOrSizing() end)
     Dock.Theme.PaintPanel(toolbar)
     toolbar.title = Label(toolbar, "", 12, 13, 113, "GameFontNormal")
-    Label(toolbar, "Click an item for settings. Drag to move it. Changes save as you edit.", 12, 36, 468)
+    Label(toolbar, "Click for settings or drag to move. Changes save as you edit.", 12, 36, 468)
     Label(toolbar, "Preview centre dock", 12, 60, 172)
     toolbar.rows = CreateFrame("DropdownButton", nil, toolbar, "WowStyle1DropdownTemplate")
     Place(toolbar.rows, toolbar, 186, 56, 294, 22)
@@ -3053,51 +3677,63 @@ local function BuildCombatPage(page, groups)
     layoutEditor.dragWhole:SetScript("OnDragStop", function() Dock.SituationalFrames:FinishLayoutDrag() end)
     for index, view in ipairs({ "bar", "units", "loot" }) do
         layoutEditor.detailTabs[view] = layoutEditor.Tab(floatingEditor,
-            view == "bar" and "Action bar" or view == "units" and "Unit frames" or "Loot rolls", 14 + (index - 1) * 78, 34, 77, function()
+            view == "bar" and "Action bar" or view == "units" and "Unit frames" or "Loot rolls", 14 + (index - 1) * 137, 1, 134, function()
+                if Options.framePreview and layoutEditor.view~=view then Options.StopFramePreview() end
                 CloseOpacityRules()
                 layoutEditor.view = view
                 Options:Refresh(settings)
             end)
+        layoutEditor.detailTabs[view]:SetHeight(26)
     end
     layoutEditor.BuildLoot(floatingEditor)
-    Label(floatingEditor, "Layout size", 251, 36, 76)
     local function AdjustLayoutSize(step)
         local factor = Dock.Layout.SituationalTransform(settings, editedBar)
         Dock:SetSituationalGroup(editedBar, "scale", math.floor(factor * 100 + 0.5) + step)
     end
-    layoutEditor.scale = UI.Counter(floatingEditor, 330, 34, 92, AdjustLayoutSize)
+    layoutEditor.scale = UI.Counter(position, 322, 3, 100, AdjustLayoutSize)
     toolbar.scale = UI.Counter(toolbar, 274, 8, 115, AdjustLayoutSize)
     for _, role in ipairs({ "offense", "healing" }) do Options.BuildSituationalFrameSection(floatingEditor, role) end
-    floatingEditor.sourceLabel = Label(floatingEditor, "Actions from WoW bar", 14, 63, 182)
-    sourceDropdown = CreateFrame("DropdownButton", nil, floatingEditor, "WowStyle1DropdownTemplate")
-    Place(sourceDropdown, floatingEditor, 200, 62, 222, 22)
+    local bar = CreateFrame("Frame", nil, floatingEditor)
+    layoutEditor.bar = bar
+    Place(bar, floatingEditor, 0, layoutEditor.componentTop, panelWidth, 58)
+    Label(bar, "Enable action bar", 14, 2, 170)
+    layoutEditor.enableBar = Switch(bar, 200, 1, function()
+        if ToggleRole(editedBar) and Options.layoutPreview then Options.SetLayoutPreview(Options.layoutPreview) end
+    end)
+    layoutEditor.enableHint = Label(bar, "", 268, 2, 154, nil, "RIGHT")
+    Label(bar, "WoW action bar", 14, 32, 182)
+    sourceDropdown = CreateFrame("DropdownButton", nil, bar, "WowStyle1DropdownTemplate")
+    Place(sourceDropdown, bar, 200, 31, 222, 22)
     sourceDropdown:SetupMenu(FloatingSourceMenu)
-    inactiveBarHint = Label(floatingEditor, "Turn this bar on in General visibility to edit its layout.", 14, 92, 408)
+    inactiveBarHint = Label(floatingEditor, "Choose a source now. Enable the bar to edit its buttons. Unit frames and loot rolls are still available.", 14, floatingControlsY, 408)
+    inactiveBarHint:SetHeight(52)
     floatingControls = CreateFrame("Frame", nil, floatingEditor)
     floatingControls:SetPoint("TOPLEFT", floatingEditor, "TOPLEFT", 0, -floatingControlsY)
     floatingControls:SetPoint("BOTTOMRIGHT", floatingEditor, "BOTTOMRIGHT")
-    AddAppearanceHeading(floatingControls, 4)
-    AddAppearanceRow(floatingControls, groups.combat, 25, "Bar opacity")
+    Label(floatingControls, "Appearance", 14, 3, 408, "GameFontNormal")
+    AddAppearanceRow(floatingControls, groups.combat, 29, "Opacity")
     floatingLayout = AfterAppearance(floatingControls, "combat")
-    floatingOpacityHint = Label(floatingLayout, "", 14, 51, 408)
-    Divider(floatingLayout, 78)
-    Label(floatingLayout, "Position and layout", 14, 87, 220, "GameFontNormal")
-    Label(floatingLayout, "Vertical offset", 14, 113, 88)
-    verticalOffset = UI.Counter(floatingLayout, 102, 112, 110, function(step)
-        Dock:AdjustOffset(step, "y", editedBar)
-    end)
-    Label(floatingLayout, "Horizontal offset", 224, 113, 98)
-    horizontalOffset = UI.Counter(floatingLayout, 322, 112, 100, function(step)
-        Dock:AdjustOffset(step, "x", editedBar)
-    end)
-    layoutEditor.resetBar = UI.quiet(floatingLayout, "Reset bar position", 224, 140, 198, function()
-        Dock:ResetSituationalBarPosition(editedBar)
-    end)
-    Label(floatingLayout, "Bar background", 14, 141, 122)
-    combatBackground = Switch(floatingLayout, 140, 140, function()
+    Label(floatingLayout, "Bar background", 14, 90, 220)
+    combatBackground = Switch(floatingLayout, 364, 89, function()
         Dock:ToggleCombatBackground(editedBar)
     end)
-    return 137 + floatingControlsY + gridEditorY + gridGapsY
+    floatingOpacityHint = Label(floatingLayout, "", 14, 115, 408)
+    floatingOpacityHint:SetHeight(34)
+    local offsets = CreateFrame("Frame", nil, floatingLayout)
+    layoutEditor.offsets = offsets
+    Label(offsets, "Bar position", 14, 0, 408, "GameFontNormal")
+    Label(offsets, "Vertical", 14, 28, 86)
+    Label(offsets, "Horizontal", 224, 28, 90)
+    verticalOffset = UI.Counter(offsets, 102, 27, 110, function(step)
+        Dock:AdjustOffset(step, "y", editedBar)
+    end)
+    horizontalOffset = UI.Counter(offsets, 322, 27, 100, function(step)
+        Dock:AdjustOffset(step, "x", editedBar)
+    end)
+    layoutEditor.resetBar = UI.quiet(offsets, "Reset bar position", 14, 57, 198, function()
+        Dock:ResetSituationalBarPosition(editedBar)
+    end)
+    return 510 -- RefreshCombatGrid computes the active component height.
 end
 
 local function AddDockedBar(dockedPage, definition, y)
@@ -3208,7 +3844,7 @@ local function RefreshButtonOffsets()
     combatGrid.resetButton:SetEnabled(offsets ~= nil and Dock:CanEditFloatingOpacity())
     for _, axis in ipairs({ "x", "y" }) do
         local value = offsets and offsets[axis] or 0
-        UI.SetCounter(combatGrid.nudge[axis], value, -32, 32, 5, "signed")
+        UI.SetCounter(combatGrid.nudge[axis], value, -Dock.Layout.EditRange.buttonNudge, Dock.Layout.EditRange.buttonNudge, 5, "signed")
     end
 end
 
@@ -3296,13 +3932,12 @@ local function BuildCombatGridPage()
     gridPage = CreateFrame("Frame", nil, floatingLayout)
     gridPage:SetPoint("TOPLEFT", floatingLayout, "TOPLEFT", 0, -gridEditorY)
     gridPage:SetWidth(panelWidth)
-    Divider(gridPage, 0)
-    Label(gridPage, "Button grid", 14, 12, 220, "GameFontNormal")
-    combatGrid.total = Label(gridPage, "", 245, 12, 177, nil, "RIGHT")
+    Label(gridPage, "Button grid & size", 14, 4, 220, "GameFontNormal")
+    combatGrid.total = Label(gridPage, "", 245, 4, 177, nil, "RIGHT")
     local y = 46
-    Label(gridPage, "Base slots", 14, y + 1, 57)
+    Label(gridPage, "Slots", 14, y + 1, 57)
     Label(gridPage, "Rows", 146, y + 1, 39)
-    Label(gridPage, "Columns", 278, y + 1, 53)
+    Label(gridPage, "Columns", 270, y + 1, 76)
     combatGrid.count = UI.Counter(gridPage, 73, y, 64, function(step) Dock:AdjustCombatGrid("count", step, editedBar) end)
     combatGrid.rows = UI.Counter(gridPage, 186, y, 74, function(step) Dock:AdjustCombatGrid("rows", step, editedBar) end)
     combatGrid.columns = UI.Counter(gridPage, 347, y, 75, function(step)
@@ -3311,14 +3946,14 @@ local function BuildCombatGridPage()
 
     y = y + 28
     Label(gridPage, "Icon size", 14, y + 1, 66)
-    combatGrid.size = UI.Counter(gridPage, 84, y, 128, function(step) Dock:AdjustCombatSize(step, editedBar) end)
+    combatGrid.size = UI.Counter(gridPage, 98, y, 114, function(step) Dock:AdjustCombatSize(step, editedBar) end)
     Label(gridPage, "Hide empty slots", 224, y, 130)
     combatGrid.hideEmpty = Switch(gridPage, 364, y, function() Dock:ToggleCombatEmpty(editedBar) end)
 
     y = y + 28
-    combatGrid.extraLabel = Label(gridPage, "Extra slots", 14, y + 1, 68)
-    combatGrid.extra = UI.Counter(gridPage, 84, y, 128, function(step) Dock:AdjustCombatExtension(step, editedBar) end)
-    combatGrid.edgeLabel = Label(gridPage, "Add to edge", 224, y + 1, 60)
+    combatGrid.extraLabel = Label(gridPage, "Extra slots", 14, y + 1, 82)
+    combatGrid.extra = UI.Counter(gridPage, 98, y, 114, function(step) Dock:AdjustCombatExtension(step, editedBar) end)
+    combatGrid.edgeLabel = Label(gridPage, "Edge", 224, y + 1, 60)
     combatGrid.edge = CreateFrame("DropdownButton", nil, gridPage, "WowStyle1DropdownTemplate")
     Place(combatGrid.edge, gridPage, 287, y, 135, 22)
     combatGrid.edge:SetupMenu(function(_, description)
@@ -3340,7 +3975,7 @@ local function BuildCombatGridPage()
         combatGrid.expanded = not combatGrid.expanded
         Options:Refresh(settings)
     end)
-    Label(gaps, "Adjust gaps between rows and columns, including the extra slots.", 14, 20, 408)
+    Label(gaps, "Set row and column gaps, including extra slots.", 14, 20, 408)
     AddCombatGapColumn(gaps, "column", 14, "Column gaps")
     AddCombatGapColumn(gaps, "row", 224, "Row gaps")
     combatGrid.noColumns = Label(gaps, "Single column", 14, gapRowsY, 190)
@@ -3369,15 +4004,33 @@ local function BuildCombatGridPage()
     Place(buttonSelect, nudge, 14, 31, 144, 22)
 end
 
+local function SetComponentHeight(height)
+    local section = layoutEditor.visibility
+    local barView = layoutEditor.view == "bar"
+    section:SetShown(barView)
+    if barView then
+        local sectionHeight = 34 + (visibilityControls:IsShown() and visibilityControls:GetHeight() or 0)
+        section:ClearAllPoints()
+        Place(section, floatingEditor, 0, height + ruleEditor.height, panelWidth, sectionHeight)
+        height = height + sectionHeight
+    end
+    layoutEditor.componentHeight = height
+    local bottom = floatingEditorOffset + height
+    local link = layoutEditor.related
+    link:ClearAllPoints()
+    Place(link, layoutEditor.roleHeader, 14, bottom + ruleEditor.height, 192, 24)
+    pages.combat.height = bottom + 36
+end
+
 local function RefreshCombatGrid()
     if layoutEditor.view == "loot" then
-        pages.combat.height = floatingEditorOffset + 475
+        SetComponentHeight(layoutEditor.componentTop + 410)
         return
     end
     if not floatingControls:IsShown() then
         local section = layoutEditor.sections[editedBar]
-        local height = section.frame:IsShown() and 65 + section.height or 122
-        pages.combat.height = floatingEditorOffset + height
+        local height = section.frame:IsShown() and layoutEditor.componentTop + section.height or floatingControlsY + 60
+        SetComponentHeight(height)
         return
     end
     local profile = FloatingSettings()
@@ -3400,7 +4053,8 @@ local function RefreshCombatGrid()
     combatGrid.total:SetText(("%d %s total"):format(total, total == 1 and "button" or "buttons"))
     local issue = total < count + extra and Dock:GetFloatingStorageIssue()
     combatGrid.storageIssue:SetText(issue or "")
-    local gapsY = gridGapsY + (issue and 23 or 0)
+    combatGrid.storageIssue:SetHeight(36)
+    local gapsY = gridGapsY + (issue and 39 or 0)
     combatGrid.expand:ClearAllPoints()
     Place(combatGrid.expand, gridPage, 14, gapsY, 408, 22)
     combatGrid.expand:SetExpanded(combatGrid.expanded)
@@ -3421,24 +4075,24 @@ local function RefreshCombatGrid()
             gap.frame:SetShown(index < total)
             if index < total then
                 if reverse and index >= base then
-                    gap.label:SetText(index == base and ("Before %s 1"):format(axis)
-                        or ("Beyond extra %d"):format(index - base))
+                    gap.label:SetText(index == base and "Before first"
+                        or ("After extra %d"):format(index - base))
                 else
-                    gap.label:SetText(("After %s %d"):format(axis, index))
+                    gap.label:SetText(("After %d"):format(index))
                 end
                 local explicit = values and values[index]
                 local requested = explicit or (grid and grid.requestedGap) or (currentLayout and currentLayout.gap) or 0
                 local applied = actual and actual[index]
                 local note = applied and ("Actual gap " .. FormatUnits(applied))
-                UI.SetCounter(gap.counter, requested, 0, 64, 5, "", true, 1, "gap", note, not explicit)
+                UI.SetCounter(gap.counter, requested, 0, Dock.Layout.EditRange.gridGap, 5, "", true, 1, "gap", note, not explicit)
             end
         end
     end
     RefreshGaps("column", gapColumns, columns, profile.combatColumnGaps, grid and grid.columnGaps, edge == "left")
     RefreshGaps("row", gapRows, rows, profile.combatRowGaps, grid and grid.rowGaps, edge == "bottom")
     combatGrid.button = math.min(combatGrid.button, total)
-    combatGrid.nudgeHint:SetText(extra > 0 and "Extra slots appear blue in the preview."
-        or "Numbered left to right, from the bottom row.")
+    combatGrid.nudgeHint:SetText(extra > 0 and "Extra slots are blue."
+        or "Left to right, bottom row first.")
     combatGrid.buttonSelect:SetDefaultText("Button " .. combatGrid.button)
     if total ~= combatGrid.menuCount then
         combatGrid.menuCount = total
@@ -3452,7 +4106,9 @@ local function RefreshCombatGrid()
     Place(combatGrid.nudgePanel, gridPage, 0, nudgeY, panelWidth, 86)
     local gridHeight = combatGrid.expanded and nudgeY + 95 or gapsY + 8
     gridPage:SetHeight(gridHeight)
-    pages.combat.height = floatingEditorOffset + floatingControlsY + gridEditorY + gridHeight
+    layoutEditor.offsets:ClearAllPoints()
+    Place(layoutEditor.offsets, floatingLayout, 0, gridEditorY + gridHeight, panelWidth, 86)
+    SetComponentHeight(floatingControlsY + gridEditorY + gridHeight + 88)
 end
 
 local function CreatePageScroll(side)
@@ -3482,7 +4138,7 @@ function layoutEditor.CloseInspector()
     content:ClearAllPoints()
     if content == floatingEditor then
         content:SetParent(layoutEditor.setup)
-        content:SetPoint("TOPLEFT", layoutEditor.setup, "TOPLEFT", 0, -65)
+        content:SetPoint("TOPLEFT", layoutEditor.setup, "TOPLEFT", 0, 0)
         content:SetPoint("BOTTOMRIGHT", layoutEditor.setup, "BOTTOMRIGHT")
         layoutEditor.view = side.previousView
         combatGrid.editToggle:Show()
@@ -3495,7 +4151,7 @@ end
 function layoutEditor.FitInspector()
     local side = layoutEditor.side
     if not side or not side.content then return end
-    local height = side.content == floatingEditor and pages.combat.height - floatingEditorOffset + ruleEditor.height - 62
+    local height = side.content == floatingEditor and layoutEditor.componentHeight + ruleEditor.height - layoutEditor.inspectorCrop
         or pages.timers.height - 46
     local visible = math.min(height, Dock.Canvas:GetHeight() - 110, 600)
     side:SetSize(panelWidth + scrollGutter, visible + 48)
@@ -3554,7 +4210,7 @@ function Options:BindLayoutClick(frame, view, key)
         end
         content:ClearAllPoints()
         content:SetParent(side.body)
-        content:SetPoint("TOPLEFT", side.body, "TOPLEFT", 0, timer and 0 or 62)
+        content:SetPoint("TOPLEFT", side.body, "TOPLEFT", 0, timer and 0 or layoutEditor.inspectorCrop)
         content:SetPoint("BOTTOMRIGHT", side.body, "BOTTOMRIGHT")
         local x = frame:GetCenter()
         local edge = x and x * frame:GetEffectiveScale() < Dock.Canvas:GetWidth() * Dock.Canvas:GetEffectiveScale() / 2
@@ -3622,10 +4278,13 @@ local function Build()
             marker:SetPoint("BOTTOMLEFT", tab, "BOTTOMLEFT", 2, 3)
             marker:SetWidth(3)
             Dock.Theme.Color(marker, "SetColorTexture", "highlight", 0.95, 0.80, 0.48, 1)
-            local scroll, frame = CreatePageScroll()
-            Label(frame, title, 14, 7, panelWidth - 28, "GameFontNormalLarge")
-            -- Chat's first section already draws the line under its page title.
-            if key ~= "chat" then Divider(frame, 34) end
+            local scroll, frame
+            if key ~= "units" then
+                scroll, frame = CreatePageScroll()
+                Label(frame, title, 14, 7, panelWidth - 28, "GameFontNormalLarge")
+                -- Chat's first section already draws the line under its page title.
+                if key ~= "chat" then Divider(frame, 34) end
+            end
             local sectionPage = { scroll = scroll, frame = frame, marker = marker, tab = tab }
             pages[key] = sectionPage
             if key == "chat" or key == "tracker" or key == "minimap" or key == "meter" or key == "tooltips" then
@@ -3668,8 +4327,6 @@ local function Build()
     pages.meter.height = BuildMeterPage(pages.meter.body, groups)
     pages.tooltips.height = BuildTooltipPage(pages.tooltips.body)
     pages.combat.height = BuildCombatPage(pages.combat.frame, groups)
-    Options.BuildSituationalFrameSection(pages.units.frame)
-    pages.units.height = 650
     pages.chat.height = BuildChatPage(pages.chat.body, groups)
     pages.tracker.height = BuildTrackerPage(pages.tracker.body, groups)
     pages.objective.height = BuildObjectivePage(pages.objective.frame)
@@ -3719,7 +4376,7 @@ function layoutEditor.CanPreview(role)
     if Dock.LootRolls:CanPreview(role) and settings.lootPreview ~= false then return true end
     if Dock.Bars:GetCombatContainer(role) then return true end
     for _, entry in ipairs(Dock.SituationalFrames.Entries) do
-        if Dock.SituationalFrames:Follows(settings, entry, role) then return true end
+        if Dock.SituationalFrames:InLayoutPreview(settings, entry, role) then return true end
     end
     local timers = Dock.TimerVisibility
     local follow = role == "offense" and "enemy" or "friendly"
@@ -3731,70 +4388,55 @@ function layoutEditor.CanPreview(role)
 end
 
 local function RefreshFloatingPage()
-    local enabled = settings.offenseBarEnabled or settings.healingBarEnabled
-    local switching = enabled and settings.floatingDisplay == "targets"
-    if lastOffensiveEnabled == nil and not settings.offenseBarEnabled and settings.healingBarEnabled then
-        editedBar = "healing"
-    end
-    local editingActive = Dock.Layout.RoleEnabled(settings, editedBar)
-    local hintY = switching and 407 or (enabled and 134 or 104)
-    local setupY = hintY + 47
-    local offset = setupY + 65
-    if offset ~= floatingEditorOffset then
-        layoutEditor.setup:ClearAllPoints()
-        layoutEditor.setup:SetPoint("TOPLEFT", pages.combat.frame, "TOPLEFT", 0, -setupY)
-        layoutEditor.setup:SetPoint("BOTTOMRIGHT", pages.combat.frame, "BOTTOMRIGHT")
-        floatingEditorOffset = offset
-    end
-    for role, toggle in pairs(enableBars) do
-        local on = Dock.Layout.RoleEnabled(settings, role)
-        Dock.Theme.SetSwitch(toggle, on)
-    end
-    if lastOffensiveEnabled ~= settings.offenseBarEnabled or lastSupportEnabled ~= settings.healingBarEnabled then
+    local switching=settings.floatingDisplay=="targets"
+    local editingActive=Dock.Layout.RoleEnabled(settings,editedBar)
+    Dock.Theme.SetSwitch(layoutEditor.enableBar,editingActive)
+    local live=Dock.Bars:IsCombatVisible(editedBar)
+    layoutEditor.enableHint:SetText(not editingActive and "" or Options.layoutPreview == editedBar and "Preview"
+        or not Dock.Bars:GetCombatContainer(editedBar) and "Unavailable"
+        or live and "Visible" or "Hidden")
+    if lastOffensiveEnabled~=settings.offenseBarEnabled or lastSupportEnabled~=settings.healingBarEnabled then
         floatingDisplayDropdown:SetupMenu(floatingDisplayDropdown.populateChoices)
-        for _, menu in pairs(targetDropdowns) do menu:SetupMenu(menu.populateChoices) end
-        lastOffensiveEnabled, lastSupportEnabled = settings.offenseBarEnabled, settings.healingBarEnabled
+        for _,menu in pairs(targetDropdowns)do menu:SetupMenu(menu.populateChoices)end
+        lastOffensiveEnabled,lastSupportEnabled=settings.offenseBarEnabled,settings.healingBarEnabled
     end
-    visibilityControls:SetShown(enabled)
+    local targets=settings.floatingTargets
+    local c=settings.floatingCombat
+    visibilityHint:SetText(floatingDisplayLabels[settings.floatingDisplay] or "Automatic")
+    layoutEditor.activationToggle:SetExpanded(visibilityControls:IsShown())
+    layoutEditor.positionToggle:SetExpanded(layoutEditor.position:IsShown())
     targetRules:SetShown(switching)
+    local cross=switching and (targets.enemy=="healing" or targets.friendly=="offense")
+    local detailsHeight=75+(switching and (cross and 266 or 226) or 0)
+    visibilityControls:SetHeight(detailsHeight)
     if switching then
         layoutEditor.activation:Update()
         layoutEditor.fallback:Update()
-        layoutEditor.activationHint:SetText(settings.floatingActivation == "follow"
-            and (settings.centerBattleOnEnemy and "Centre dock activates in combat or when you select a living enemy."
+        layoutEditor.activationHint:SetText(settings.floatingActivation=="follow"
+            and (settings.centerBattleOnEnemy and "Centre dock activates in combat or with a living enemy."
                 or "Centre dock activates in combat only.")
             or "This setting is independent of Centre dock.")
+        local offensive,support=settings.offenseBarEnabled and c.offense,settings.healingBarEnabled and c.healing
+        layoutEditor.fallbackHint:SetText((c.offense or c.healing) and not(offensive or support)
+            and "The chosen fallback bars are off. No action bar appears."
+            or offensive and support and "Keep the last bar shown in the fight; start with Offensive."
+            or offensive and "Show Offensive until a matching target or combat ends."
+            or support and "Show Support until a matching target or combat ends."
+            or "Neither bar appears without a matching target.")
+        layoutEditor.crossRouteHint:SetShown(not not cross)
+        layoutEditor.crossRouteHint:SetText(cross and "Cross-routing only changes bars. Linked Enemy/Friendly frames still follow Offensive/Support." or "")
     end
-    visibilityHint:ClearAllPoints()
-    visibilityHint:SetPoint("TOPLEFT", pages.combat.frame, "TOPLEFT", 14, -hintY)
-    local hint
-    if not enabled then
-        hint = "Both bars are off. Turn one on to edit its actions, or choose Unit frames to set those up separately."
-    elseif switching then
-        local offensive = settings.offenseBarEnabled and settings.floatingCombat.offense
-        local support = settings.healingBarEnabled and settings.floatingCombat.healing
-        if (settings.floatingCombat.offense or settings.floatingCombat.healing) and not (offensive or support) then
-            hint = "The selected bar is switched off. No bar will appear."
-        elseif offensive and support then
-            hint = "Keep the last bar shown in this fight. Start with Offensive if neither bar has appeared yet."
-        elseif offensive or support then
-            hint = "Use the " .. (offensive and "Offensive" or "Support") .. " bar until a target selects another bar or combat ends."
-        else
-            hint = "Neither bar appears without a matching target."
-        end
-    elseif settings.floatingDisplay == "always" then
-        hint = "Enabled action bars are always shown."
-    elseif settings.floatingDisplay == "rules" then
-        hint = "This single bar follows its opacity rules. Set an opacity to 0% to hide it."
-    else
-        hint = "Only the chosen action bar is always shown."
+    local setupY = 108 + (layoutEditor.position:IsShown() and layoutEditor.position:GetHeight() or 0)
+    if setupY~=floatingEditorOffset then
+        layoutEditor.setup:ClearAllPoints()
+        layoutEditor.setup:SetPoint("TOPLEFT",layoutEditor.roleHeader,"TOPLEFT",0,-setupY)
+        layoutEditor.setup:SetPoint("BOTTOMRIGHT",layoutEditor.roleHeader,"BOTTOMRIGHT")
+        floatingEditorOffset=setupY
     end
-    if not Dock:CanEditFloatingOpacity() then hint = "Finish combat or Edit Mode before editing or previewing this layout." end
-    visibilityHint:SetText(hint)
     local editing = Options.layoutPreview
     combatGrid.editToggle.selection:SetShown(not not editing)
     local hasPreview = editing or layoutEditor.CanPreview(editedBar)
-    combatGrid.editToggle:SetText(hasPreview and "Edit layout" or "Nothing to edit")
+    combatGrid.editToggle:SetText(hasPreview and "Preview & arrange" or "Nothing to arrange")
     combatGrid.editToggle:SetEnabled(not not hasPreview and Dock:CanEditFloatingOpacity())
     local barView = layoutEditor.view == "bar"
     layoutEditor.loot:SetShown(layoutEditor.view == "loot")
@@ -3805,7 +4447,7 @@ local function RefreshFloatingPage()
         tab.selection:SetShown(role == editedBar)
     end
     for view, tab in pairs(layoutEditor.detailTabs) do tab.indicator:SetShown(view == layoutEditor.view) end
-    floatingEditor.sourceLabel:SetShown(barView)
+    layoutEditor.bar:SetShown(barView)
     sourceDropdown:SetShown(barView)
     floatingControls:SetShown(editingActive and barView)
     inactiveBarHint:SetShown(barView and not editingActive)
@@ -3818,19 +4460,25 @@ local function RefreshFloatingPage()
     local size, editable = math.floor(factor * 100 + 0.5), Dock:CanEditFloatingOpacity()
     layoutEditor.reset:SetEnabled(editable)
     layoutEditor.follow:SetEnabled(editable)
+    layoutEditor.enableBar:SetEnabled(editable)
+    sourceDropdown:SetEnabled(editable)
     Dock.Theme.SetSwitch(layoutEditor.follow, settings[editedBar .. "FollowDock"] ~= false)
     if editing then layoutEditor.toolbar.rows:Update() end
-    UI.SetCounter(layoutEditor.scale, size, 50, 150, 5, "%", editable)
-    if editing then UI.SetCounter(layoutEditor.toolbar.scale, size, 50, 150, 5, "%", editable) end
-    appearanceRows.combat.label:SetText("Opacity when shown")
+    UI.SetCounter(layoutEditor.scale, size, Dock.Layout.EditRange.groupMin, Dock.Layout.EditRange.groupMax, 5, "%", editable)
+    if editing then UI.SetCounter(layoutEditor.toolbar.scale, size, Dock.Layout.EditRange.groupMin, Dock.Layout.EditRange.groupMax, 5, "%", editable) end
     floatingOpacityHint:SetText(editing and "The preview shows this bar at full opacity." or FloatingPreview() and "Always show bypasses opacity rules."
         or "An opacity of 0% hides the bar and releases its keybindings.")
     floatingDisplayDropdown:Update()
+    floatingDisplayDropdown:SetEnabled(editable)
+    layoutEditor.activation:SetEnabled(editable)
+    layoutEditor.fallback:SetEnabled(editable)
     if switching then
         for _, dropdown in pairs(targetDropdowns) do
             dropdown:Update()
+            dropdown:SetEnabled(editable)
         end
     end
+    if activePage=="combat" then layoutEditor.RefreshSidebarSelection() end
 end
 
 local function RefreshSourceMenus()
@@ -3956,13 +4604,6 @@ function Options:Refresh(currentSettings, rect, layout)
         end
     end
     RefreshFloatingPage()
-    if activePage == "units" then
-        if self.framePreview and settings[self.framePreview .. "Visibility"] == "off" then
-            self.framePreview = nil
-            Dock.SituationalFrames:SetPreview(nil)
-        end
-        layoutEditor.sections.standalone.refresh()
-    end
     refreshQuick()
     refreshImmersive()
     RefreshSourceMenus()
@@ -3979,7 +4620,7 @@ function Options:Refresh(currentSettings, rect, layout)
     Dock.Theme.SetSwitch(partyArrowColours, compass:GetClassColours())
     local letters, badgeSize = compass:GetNameLetters(), compass:GetSizePercent()
     UI.SetCounter(partyNameLength, letters, 0, 8, 1, "", true, 1, "letters")
-    UI.SetCounter(partyBadgeSize, badgeSize, 75, 150, 5, "%")
+    UI.SetCounter(partyBadgeSize, badgeSize, compass.SizeRange[1], compass.SizeRange[2], 5, "%")
     classControlsHint:SetText(settings.classControlsMode == "native" and "WoW handles placement for this character."
         or Dock.ClassControls:GetDescription())
     wholeOpacity:SetShown(unified)
@@ -4000,7 +4641,7 @@ function Options:Refresh(currentSettings, rect, layout)
         UI.SetCounter(row.base, appearance.base, Dock.Appearance.Minimum(scope), 100, 10, "%", editable)
         local expanded = editingAppearance == key
         row.rules:SetExpanded(expanded)
-        row.rules:SetText(("Rules (%d)"):format(#appearance.rules))
+        row.rules:SetText((key == "combat" and "Opacity rules (%d)" or "Rules (%d)"):format(#appearance.rules))
         row.rules:SetEnabled(expanded or not not editable)
     end
     RefreshChatPage()

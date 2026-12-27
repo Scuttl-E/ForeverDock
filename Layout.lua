@@ -16,7 +16,10 @@ local dockedBars = {
     { key = "topRight", label = "Top right", bar = 6 },
 }
 local assignableBars = { 1, 2, 3, 4, 5, 6, 7, 8 }
-local dockedBarLimits = { count = { 1, 12 }, size = { 50, 115 }, padding = { 0, 12 } }
+local dockedBarLimits = { count = { 1, 12 }, size = { 25, 175 }, padding = { 0, 24 } }
+
+-- Shared between numeric entry, saved-value validation and final geometry.
+local editRange = { gridGap=128, buttonNudge=96, groupMin=25, groupMax=150, petMin=25, petMax=200 }
 
 local function GetFloatingSource(settings, role)
     local sources = settings and settings.floatingSources
@@ -211,7 +214,7 @@ end
 
 local function CombatGap(configuredGaps, index, defaultGap)
     local configured = type(configuredGaps) == "table" and configuredGaps[index] or nil
-    return CombatInteger(configured, 0, 64, defaultGap)
+    return CombatInteger(configured, 0, editRange.gridGap, defaultGap)
 end
 
 local function CombatAxis(count, buttonSize, defaultGap, configuredGaps)
@@ -245,8 +248,8 @@ local function LayoutCombatBar(settings, width, height, bottom, originY, buttonS
     local function AddButton(x, y)
         index = index + 1
         local saved = savedOffsets[index]
-        local dx = type(saved) == "table" and CombatInteger(saved.x, -32, 32, 0) or 0
-        local dy = type(saved) == "table" and CombatInteger(saved.y, -32, 32, 0) or 0
+        local dx = type(saved) == "table" and CombatInteger(saved.x, -editRange.buttonNudge, editRange.buttonNudge, 0) or 0
+        local dy = type(saved) == "table" and CombatInteger(saved.y, -editRange.buttonNudge, editRange.buttonNudge, 0) or 0
         x, y = x + dx, y + dy
         positions[index], offsets[index] = { x = x, y = y }, { x = dx, y = dy }
         minX, minY = min(minX, x), min(minY, y)
@@ -331,7 +334,7 @@ end
 local function SituationalTransform(settings, role)
     local group = settings.situationalGroups and settings.situationalGroups[role]
     group = type(group) == "table" and group or {}
-    return CombatInteger(group.scale, 50, 150, 100) / 100,
+    return CombatInteger(group.scale, editRange.groupMin, editRange.groupMax, 100) / 100,
         CombatInteger(group.x, -2000, 2000, 0), CombatInteger(group.y, -2000, 2000, 0)
 end
 
@@ -508,7 +511,7 @@ local function Compute(width, height, settings, previewRows)
     if IsInInstance then _, instanceKind = IsInInstance() end
     local honorLane = not (issecretvalue and issecretvalue(instanceKind)) and instanceKind == "pvp"
     local function CompanionRect(key, x, w, h, auraRise)
-        local percent = CombatInteger(settings[key .. "Scale"], 50, 200, 100)
+        local percent = CombatInteger(settings[key .. "Scale"], editRange.petMin, editRange.petMax, 100)
         local factor = percent / 100
         w, h = w * factor, h * factor
         local dx = AxisOffset(settings[key .. "X"], x, 0, w, 0, width)
@@ -695,6 +698,7 @@ Dock.Layout = {
     DockedBars = dockedBars,
     AssignableBars = assignableBars,
     DockedBarLimits = dockedBarLimits,
+    EditRange = editRange,
     GetDockedBar = GetDockedBar,
     RoleEnabled = RoleEnabled,
     GetBarOwner = GetBarOwner,

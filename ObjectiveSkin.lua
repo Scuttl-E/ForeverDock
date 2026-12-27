@@ -13,10 +13,10 @@ local function Number(value)
 end
 
 Skin.Fields = {
-    { "width", "Width", 100, 70, 150, 2, "%" },
-    { "height", "Maximum height", 100, 25, 100, 2, "%" },
-    { "right", "Right offset", 8, 0, 200, 1, "" },
-    { "fontSize", "Text size", 12, 8, 20, 1, " pt" },
+    { "width", "Width", 100, 40, 200, 2, "%" },
+    { "height", "Maximum height", 100, 10, 100, 2, "%" },
+    { "right", "Right offset", 8, 0, 600, 1, "" },
+    { "fontSize", "Text size", 12, 8, 28, 1, " pt" },
     { "trackerOpacity", "Tracker opacity", 100, 10, 100, 5, "%" },
     { "opacity", "Background opacity", 100, 0, 100, 5, "%" },
 }
@@ -27,7 +27,8 @@ local function Default(field)
     if field[1] == "fontSize" and ObjectiveTrackerLineFont then
         local font = owned and owned.lineFont or ObjectiveTrackerLineFont
         local _, height = font:GetFont()
-        if Number(height) then return math.max(field[4], math.min(field[5], math.floor(height + 0.5))) end
+        -- Preserve the original implicit font choice; larger sizes are opt-in.
+        if Number(height) then return math.max(field[4], math.min(20, math.floor(height + 0.5))) end
     end
     return field[3]
 end

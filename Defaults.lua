@@ -39,6 +39,10 @@ Dock.Defaults = { Layout = layout }
 
 function Dock.Defaults.New()
     local settings = Dock.CopyPreferences(layout)
+    -- Only new profiles and explicit resets get linked frames.
+    settings.situationalPlayerVisibility = "either"
+    settings.situationalEnemyVisibility = "offense"
+    settings.situationalFriendlyVisibility = "healing"
     settings.theme = Dock.Theme.Default
     settings.appearance = { center = { base = 100, rules = {} } }
     for _, group in ipairs(Dock.Appearance.Groups) do

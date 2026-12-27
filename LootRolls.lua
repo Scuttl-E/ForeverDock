@@ -50,10 +50,12 @@ local function IncludeRole(bounds, role)
     local factor, dx = Dock.Layout.SituationalTransform(profile, role)
     for _, entry in ipairs(Dock.SituationalFrames.Entries) do
         if Dock.SituationalFrames:Follows(profile, entry, role) then
-            local scale = factor * (profile[entry.key .. "Scale"] or 100) / 100
-            local center = Dock.Canvas:GetWidth() / 2 + dx + (entry.offset + (profile[entry.key .. "X"] or 0)) * scale
-            local width = (profile[entry.key .. "Width"] or 180) * scale
-            include(center - width / 2, width)
+            local scale = factor * Dock.SituationalFrames:Active(profile, entry.key, "Scale") / 100
+            local frames = Dock.SituationalFrames
+            local x = frames:Read(profile, entry.key, frames:Field(profile, entry.key, "X"))
+            local center = Dock.Canvas:GetWidth() / 2 + dx + (entry.offset + x) * scale
+            local bounds = frames:VisualBounds(profile, entry)
+            include(center + bounds.left * scale, (bounds.right - bounds.left) * scale)
         end
     end
     Dock.TimerVisibility:IncludeRollBounds(role, include)
