@@ -1,3 +1,9 @@
+## 0.5.0 Beta 23
+
+- **Universal mount button** replaces the Warhorse shortcut. Left-click or use your existing keybinding to summon your mount. Right-click to choose from your character's collected mounts and learned class mounts. The tooltip shows the current mount and how to open the menu.
+- **Automatic selection** prefers Charger over Warhorse and Dreadsteed over Felsteed once learned. You can also pin a specific mount for each character.
+- **New mount artwork** adds six fantasy icons that match your dock theme. The original horse icon remains for Warhorse.
+
 ## 0.5.0 Beta 22
 
 - **Unit frame names** can now use WoW class colours, with independent options to tint the player name and show the full class name in its own class colour. Level and class appear alongside the name (for example, Ethric 60 (Paladin)), with a slightly smaller level/class label. The new Larger name switch increases only the name text size. Upright name layouts keep the level in the letter column and show the class in the caption. NPCs and restricted unit data retain safe fallback text.

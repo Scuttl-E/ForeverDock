@@ -2,17 +2,16 @@ local _, Dock = ...
 local Controls = {}
 Dock.Controls = Controls
 
-local warhorseSpell = 13819
 local isSecret = issecretvalue or function() return false end
 local drawerPadding, drawerTimeout = 8, 10
-local menuButton, optionsButton, bagsButton, warhorseButton, drawer
+local menuButton, optionsButton, bagsButton, mountButton, drawer
 local optionsRect, optionsSettings
 local managedMenu
 local bagHolder, nativeBags
 
 _G["BINDING_NAME_CLICK ForeverDockMenuShortcut:LeftButton"] = "Toggle game menu shortcuts"
 _G["BINDING_NAME_CLICK ForeverDockOptionsShortcut:LeftButton"] = "Toggle ForeverDock options"
-_G["BINDING_NAME_CLICK ForeverDockMountShortcut:LeftButton"] = "Summon class mount"
+_G["BINDING_NAME_CLICK ForeverDockMountShortcut:LeftButton"] = "Summon selected mount"
 _G["BINDING_NAME_CLICK ForeverDockBagsShortcut:LeftButton"] = "Toggle bags"
 
 local function HasKeyringShortcut()
@@ -28,6 +27,17 @@ local function ShowControlTooltip(button)
     GameTooltip:SetText(button.controlLabel)
     if button == bagsButton and HasKeyringShortcut() then
         GameTooltip:AddLine("Right-click for keyring.")
+    end
+    if button == mountButton then
+        if button.mountID ~= optionsSettings.mountSpell then
+            GameTooltip:AddLine("Automatic", 0.7, 0.85, 1)
+        end
+        if button.mountID == 23214 or button.mountID == 23161 then
+            GameTooltip:AddLine("100% riding speed bonus")
+        elseif button.mountID == 13819 or button.mountID == 5784 then
+            GameTooltip:AddLine("60% riding speed bonus")
+        end
+        GameTooltip:AddLine("Right-click to open the mount menu.")
     end
     GameTooltip:Show()
 end
@@ -228,26 +238,85 @@ local function Build()
     end)
 end
 
-local function KnownWarhorse()
-    local known = C_SpellBook and C_SpellBook.IsSpellKnown and C_SpellBook.IsSpellKnown(warhorseSpell)
-    if isSecret(known) or known ~= true then return end
-    return C_Spell.GetSpellName(warhorseSpell)
+-- Class spells can be learned without appearing in the mount journal.
+local classMounts = {
+    {23214, "Charger"}, {23161, "Demon"}, {13819, "Horse"}, {5784, "Demon"},
+}
+local familySpells = {
+    Wolf = {580, 6653, 6654, 23250, 23251, 23252},
+    Ram = {6777, 6898, 6899, 23238, 23239, 23240},
+    Strider = {10969, 17453, 17454, 17455, 23222, 23223, 23225},
+    Horse = {458, 470, 472, 6648, 23227, 23228, 23229},
+}
+
+local function MountFamily(id, icon)
+    for _, entry in ipairs(classMounts) do
+        if entry[1] == id then return entry[2] end
+    end
+    for family, spells in pairs(familySpells) do
+        for _, spell in ipairs(spells) do
+            if id == spell or (icon and C_Spell.GetSpellTexture(spell) == icon) then return family end
+        end
+    end
+    return "Shoe"
 end
 
-local function CanSummonWarhorse()
+local function OwnedMounts()
+    local list, bySpell = {}, {}
+    local function add(id, name, icon, usable, favourite)
+        if not id or not name or bySpell[id] then return end
+        local entry = { id = id, name = name, icon = icon, usable = usable, favourite = favourite }
+        list[#list + 1], bySpell[id] = entry, entry
+    end
+    local journal = C_MountJournal
+    if journal and journal.GetMountIDs and journal.GetMountInfoByID then
+        for _, mount in ipairs(journal.GetMountIDs() or {}) do
+            local name, id, icon, _, usable, _, favourite, _, _, hidden, collected = journal.GetMountInfoByID(mount)
+            if collected and not hidden then add(id, name, icon, usable, favourite) end
+        end
+    end
+    for _, entry in ipairs(classMounts) do
+        local id = entry[1]
+        local known = C_SpellBook and C_SpellBook.IsSpellKnown and C_SpellBook.IsSpellKnown(id)
+        if not isSecret(known) and known then
+            add(id, C_Spell.GetSpellName(id), C_Spell.GetSpellTexture(id), true)
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.name == b.name then return a.id < b.id end
+        return a.name < b.name
+    end)
+    local automatic, classFallback
+    for _, entry in ipairs(classMounts) do
+        local mount = bySpell[entry[1]]
+        classFallback = classFallback or mount
+        if mount and mount.usable then automatic = mount break end
+    end
+    if not automatic then
+        for _, mount in ipairs(list) do
+            if mount.usable and (not automatic or mount.favourite) then automatic = mount end
+            if automatic and automatic.favourite then break end
+        end
+    end
+    local chosen = bySpell[optionsSettings.mountSpell]
+    return list, chosen or automatic or classFallback or list[1], chosen
+end
+
+local function CanSummonMount(id)
+    if not id then return false end
     if InCombatLockdown() or (UnitOnTaxi and UnitOnTaxi("player")) then return false end
     local dead = UnitIsDeadOrGhost("player")
     if not isSecret(dead) and dead then return false end
 
-    local usable = C_Spell.IsSpellUsable and C_Spell.IsSpellUsable(warhorseSpell)
+    local usable = C_Spell.IsSpellUsable and C_Spell.IsSpellUsable(id)
     if not isSecret(usable) and usable == false then return false end
-    local cooldown = C_Spell.GetSpellCooldown and C_Spell.GetSpellCooldown(warhorseSpell)
+    local cooldown = C_Spell.GetSpellCooldown and C_Spell.GetSpellCooldown(id)
     local onCooldown = not isSecret(cooldown) and cooldown and cooldown.isActive
     if not isSecret(onCooldown) and onCooldown then return false end
 
     local journal = C_MountJournal
     if journal and journal.GetMountFromSpell and journal.GetMountUsabilityByID then
-        local mountID = journal.GetMountFromSpell(warhorseSpell)
+        local mountID = journal.GetMountFromSpell(id)
         if mountID and mountID > 0 then
             local mountUsable = journal.GetMountUsabilityByID(mountID, true)
             if mountUsable ~= nil then return mountUsable end
@@ -257,39 +326,79 @@ local function CanSummonWarhorse()
     return not IsOutdoors or IsOutdoors()
 end
 
-local function UpdateWarhorseAvailability(button)
-    local available = CanSummonWarhorse()
+local function UpdateMountAvailability(button)
+    local available = CanSummonMount(button.mountID)
     if button.summonAvailable == available then return end
     button.summonAvailable = available
     button.controlIcon:SetDesaturated(not available)
     button.controlIcon:SetAlpha(available and 1 or 0.4)
 end
 
-local function RefreshWarhorseSpell(button)
-    if InCombatLockdown() then return end
-    local spell = KnownWarhorse()
-    if spell ~= button.knownSpell then
-        button.knownSpell = spell
+local function RefreshMount(button)
+    if InCombatLockdown() or not button.activeMountControl then return end
+    local list, mount, chosen = OwnedMounts()
+    local id = mount and mount.id
+    if id ~= button.mountID then
+        button.mountID = id
+        local spell = id and (C_Spell.GetSpellName(id) or mount.name)
         button:SetAttribute("spell1", spell)
         button.controlLabel = spell or MOUNT or "Mount"
+        if mount then
+            local family = MountFamily(id, mount.icon)
+            local asset = Dock.Theme.WarhorseIcon
+            if family ~= "Horse" then asset = asset:gsub("WarhorseIcon", "Mount" .. family) end
+            Dock.Theme.SetTexture(button.controlIcon, asset)
+        end
     end
-    button:SetShown(spell ~= nil)
+    button:SetShown(id ~= nil)
+    UpdateMountAvailability(button)
+    if GameTooltip:IsOwned(button) then ShowControlTooltip(button) end
+    return list, chosen
 end
 
-local function BuildWarhorse()
+local function MountMenu(button, mouse, down)
+    if mouse ~= "RightButton" or down or InCombatLockdown() then return end
+    local list, chosen = RefreshMount(button)
+    if not list or not (MenuUtil and MenuUtil.CreateContextMenu) then return end
+    HideControlTooltip(button)
+    local function selected(id) return (chosen and chosen.id or 0) == id end
+    local function choose(id)
+        if InCombatLockdown() or not button.activeMountControl then return end
+        optionsSettings.mountSpell = id ~= 0 and id or nil
+        RefreshMount(button)
+    end
+    MenuUtil.CreateContextMenu(button, function(_, root)
+        root:SetScrollMode(300)
+        root:CreateRadio("Automatic", selected, choose, 0)
+        if ToggleCollectionsJournal and C_MountJournal then
+            root:CreateButton("Open Mount Journal", function()
+                if not InCombatLockdown() then ToggleCollectionsJournal(1) end
+            end)
+        end
+        root:CreateDivider()
+        for _, mount in ipairs(list) do
+            local icon = mount.icon and ("|T" .. mount.icon .. ":16:16|t ") or ""
+            local name = mount.usable and mount.name or ("|cff999999" .. mount.name .. "|r")
+            root:CreateRadio(icon .. name, selected, choose, mount.id)
+        end
+    end)
+end
+
+local function BuildMountButton()
     local button = NewIconButton("ForeverDockMountShortcut", Dock.Theme.WarhorseIcon, MOUNT or "Mount", "SecureActionButtonTemplate")
     -- Let the secure handler pick the configured edge of the mouse click.
-    button:RegisterForClicks("LeftButtonDown", "LeftButtonUp")
+    button:RegisterForClicks("LeftButtonDown", "LeftButtonUp", "RightButtonUp")
+    button:HookScript("OnClick", MountMenu)
     button:SetAttribute("type1", "spell")
-    button:SetScript("OnEvent", RefreshWarhorseSpell)
-    button:HookScript("OnShow", UpdateWarhorseAvailability)
+    button:SetScript("OnEvent", RefreshMount)
+    button:HookScript("OnShow", UpdateMountAvailability)
     -- The player can cross a mount restriction without changing subzones.
     local elapsedSinceCheck = 0
     button:SetScript("OnUpdate", function(self, elapsed)
         elapsedSinceCheck = elapsedSinceCheck + elapsed
         if elapsedSinceCheck < 0.2 then return end
         elapsedSinceCheck = 0
-        UpdateWarhorseAvailability(self)
+        UpdateMountAvailability(self)
     end)
     return button
 end
@@ -390,15 +499,19 @@ function Controls:Apply(layout, settings)
     else
         bagsButton:Hide()
     end
-    if not warhorseButton then warhorseButton = BuildWarhorse() end
-    PlaceIconButton(warhorseButton, layout.warhorse)
-    warhorseButton:RegisterEvent("SPELLS_CHANGED")
-    warhorseButton:RegisterEvent("PLAYER_REGEN_ENABLED")
-    RefreshWarhorseSpell(warhorseButton)
+    if not mountButton then mountButton = BuildMountButton() end
+    PlaceIconButton(mountButton, layout.warhorse)
+    mountButton.activeMountControl = true
+    for _, event in ipairs({ "NEW_MOUNT_ADDED", "MOUNT_JOURNAL_USABILITY_CHANGED", "PLAYER_ENTERING_WORLD" }) do
+        pcall(mountButton.RegisterEvent, mountButton, event)
+    end
+    mountButton:RegisterEvent("SPELLS_CHANGED")
+    mountButton:RegisterEvent("PLAYER_REGEN_ENABLED")
+    RefreshMount(mountButton)
     PlaceFlightStop()
 
     Dock.Appearance:SetGroup("utilities", { layout.menu, layout.options, layout.bags, layout.warhorse, log },
-        { menuButton, optionsButton, bagsButton, warhorseButton }, function() return drawer:IsShown() end)
+        { menuButton, optionsButton, bagsButton, mountButton }, function() return drawer:IsShown() end)
 end
 
 function Controls:CloseMenu()
@@ -407,7 +520,7 @@ end
 
 function Controls:PaintEditModePreview(parent, layout)
     parent.utilityTabs = parent.utilityTabs or {}
-    for key, source in pairs({ menu = menuButton, options = optionsButton, bags = bagsButton, warhorse = warhorseButton }) do
+    for key, source in pairs({ menu = menuButton, options = optionsButton, bags = bagsButton, warhorse = mountButton }) do
         local tab = parent.utilityTabs[key]
         if not tab then
             tab = CreateFrame("Frame", nil, parent)
@@ -451,12 +564,11 @@ function Controls:Relinquish()
         optionsButton:Hide()
         bagsButton:Hide()
     end
-    if warhorseButton then
-        warhorseButton:SetAttribute("spell1", nil)
-        warhorseButton.knownSpell = nil
-        warhorseButton:UnregisterEvent("SPELLS_CHANGED")
-        warhorseButton:UnregisterEvent("PLAYER_REGEN_ENABLED")
-        warhorseButton:Hide()
+    if mountButton then
+        mountButton:SetAttribute("spell1", nil)
+        mountButton.mountID, mountButton.activeMountControl = nil, nil
+        mountButton:UnregisterAllEvents()
+        mountButton:Hide()
     end
     return true
 end
