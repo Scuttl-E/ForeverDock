@@ -13,9 +13,10 @@ local classic = {
     Style = "classic", Orientation = "horizontal", PortraitSize = 0,
     VerticalWidth = 44, VerticalHeight = 150, PortraitBelow = false, ResourceLeft = false,
     Portrait = true, Mirror = false, Resource = true, ShowLevel = false, Name = "inside", Align = "auto",
-    NameAlign = "auto", HealthAlign = "auto", TextOutline = "auto",
+    NameAlign = "auto", HealthAlign = "auto", TextOutline = "auto", ClassColorName = false, ShowClass = false, LargerName = false,
     HealthText = "none", ResourceText = "none", Width = 180, Height = 22,
-    Scale = 100, Opacity = 100, AuraScale = 100, ShowBuffs = false, ShowDebuffs = false, AuraSwipe = false, AuraAbove = false, VerticalAuraLeft = false,
+    Scale = 100, Opacity = 100, BuffLimit=24, DebuffLimit=12, AuraSlots=0, AuraGap=2, AuraReverse=false,
+    AuraScale = 100, ShowBuffs = false, ShowDebuffs = false, AuraSwipe = false, AuraAbove = false, VerticalAuraLeft = false,
 }
 Frames.Modes = {
     situationalPlayer = {"offense", "either", "healing", "always", "combat", "off"},
@@ -32,6 +33,7 @@ function Frames:NeedsDebuff(mode) return mode == "debuff" or mode == "either" or
 Frames.Ranges = {
     HealthBelow = {1, 100}, PulseBelow = {1, 100},
     VerticalWidth = {32, 280}, VerticalHeight = {60, 420}, PortraitSize = {0, 64}, Width = {100, 420}, Height = {16, 54}, Scale = {50, 200}, Opacity = {0, 100},
+    BuffLimit={1,40}, DebuffLimit={1,40}, AuraSlots={0,40}, AuraGap={0,10},
     AuraScale = {50, 200}, X = {-2000, 2000}, Y = {-2000, 2000} }
 local values = { Name = {inside=true, nameplate=true, stacked=true, above=true, hidden=true}, Align = {auto=true, LEFT=true, CENTER=true, RIGHT=true} }
 values.Style = {classic=true, modern=true}
@@ -57,8 +59,8 @@ values.PowerLayout = {attached=true, separate=true, bottom=true, hidden=true}
 values.ValuePosition = {auto=true, inside=true, below=true}
 Frames.Ranges.PowerWidth, Frames.Ranges.CaptionWidth = {6,24}, {0,320}
 for _, field in ipairs({"Width","Height","X","Y","Anchor","Visibility","Style","Scale","Opacity",
-    "Name","NameAlign","HealthAlign","TextOutline","Align","ShowLevel","HealthText","ResourceText","PortraitSize",
-    "ShowBuffs","ShowDebuffs","AuraScale","AuraSwipe","KeepNative","Attention","HealthBelow","LowHealthPulse","PulseBelow"}) do
+    "Name","NameAlign","HealthAlign","TextOutline","Align","ShowLevel","ClassColorName","ShowClass","LargerName","HealthText","ResourceText","PortraitSize",
+    "BuffLimit","DebuffLimit","AuraSlots","AuraGap","AuraReverse","ShowBuffs","ShowDebuffs","AuraScale","AuraSwipe","KeepNative","Attention","HealthBelow","LowHealthPulse","PulseBelow"}) do
     local v = "Vertical" .. field
     verticalFields[field] = v
     if verticalDefaults[v] == nil then
@@ -91,7 +93,7 @@ function Frames:Range(profile, key, field)
     -- the continuous health fill for both font lines and their descenders.
     local _, size = GameFontHighlightSmall:GetFont()
     if isSecret(size) or type(size) ~= "number" then size = 12 end
-    local minimum = math.max(40, math.ceil((2 * Dock.Fonts.Size(size, "frames") + 4) / 0.75))
+    local minimum = math.max(40, math.ceil((2 * (Dock.Fonts.Size(size, "frames") + (profile[key.."LargerName"] and 2 or 0)) + 4) / 0.75))
     return {minimum, math.max(minimum, range[2])}
 end
 
@@ -135,7 +137,7 @@ function Frames:ImplicitPreference(fullKey)
         for field, default in pairs(attention) do
             if fullKey == entry.key .. field then return default end
         end
-        for _, field in ipairs({"Orientation", "AuraAbove", "VerticalAuraLeft", "VerticalWidth", "VerticalHeight", "PortraitBelow", "ResourceLeft", "TextOutline"}) do
+        for _, field in ipairs({"BuffLimit","DebuffLimit","AuraSlots","AuraGap","AuraReverse","Orientation", "AuraAbove", "VerticalAuraLeft", "VerticalWidth", "VerticalHeight", "PortraitBelow", "ResourceLeft", "TextOutline", "ClassColorName", "ShowClass", "LargerName"}) do
             if fullKey == entry.key .. field then return classic[field] end
         end
     end
@@ -250,8 +252,8 @@ function Frames:Init(profile)
     end
 end
 
-local sharedLook = {"Style","PortraitSize","Name","ShowLevel","Align","NameAlign","HealthAlign","TextOutline",
-    "HealthText","ResourceText","Width","Height","Scale","Opacity","AuraScale","ShowBuffs","ShowDebuffs","AuraSwipe","AuraAbove"}
+local sharedLook = {"Style","PortraitSize","Name","ShowLevel","ClassColorName","ShowClass","LargerName","Align","NameAlign","HealthAlign","TextOutline",
+    "HealthText","ResourceText","Width","Height","Scale","Opacity","BuffLimit","DebuffLimit","AuraSlots","AuraGap","AuraReverse","AuraScale","ShowBuffs","ShowDebuffs","AuraSwipe","AuraAbove"}
 local horizontalLook = {"Portrait","Mirror","Resource"}
 local verticalLook = {"Mount","PowerLayout","ResourceLeft","PowerWidth","CaptionWidth","ValuePosition"}
 for _,field in ipairs(sharedLook) do
@@ -272,7 +274,7 @@ function Frames:ResetAppearance(profile,key)
     return changes
 end
 
-local keepWhenMatching = {Mirror=true, PortraitBelow=true, ResourceLeft=true, ShowBuffs=true, ShowDebuffs=true, AuraSwipe=true, AuraAbove=true, VerticalAuraLeft=true}
+local keepWhenMatching = {BuffLimit=true, DebuffLimit=true, AuraSlots=true, AuraGap=true, AuraReverse=true, Mirror=true, PortraitBelow=true, ResourceLeft=true, ShowBuffs=true, ShowDebuffs=true, AuraSwipe=true, AuraAbove=true, VerticalAuraLeft=true}
 local targetKeys = {situationalEnemy=true, situationalFriendly=true}
 
 function Frames:TargetCopyPlan(profile, source, target, scope)
@@ -474,6 +476,20 @@ end
 -- WoW owns live aura selection, textures and expiration. Only the layout
 -- preview uses addon-owned textures, never combat aura records.
 local auraSize = 20
+-- All distances here are in unscaled icon units. Never count live aura data.
+local function AuraLayout(get, span)
+    local relative=get("AuraScale")/get("Scale")
+    local gap=get("AuraGap")
+    local step=auraSize+gap
+    local slots=get("AuraSlots")
+    if slots==0 then slots=math.max(1,math.floor((span/relative+gap)/step)) end
+    local buffs=get("ShowBuffs") and get("BuffLimit") or 0
+    local debuffs=get("ShowDebuffs") and get("DebuffLimit") or 0
+    local lines=math.ceil(buffs/slots)+math.ceil(debuffs/slots)
+    return {relative=relative,gap=gap,step=step,slots=slots,lineSize=slots*step-gap,
+        span=math.max(0,math.min(slots,buffs+debuffs)*step-gap),
+        depth=math.max(0,lines*step-gap),buffs=buffs,debuffs=debuffs,reverse=get("AuraReverse")}
+end
 local function NewAuraSwipe(parent, icon)
     local clock = CreateFrame("Cooldown", nil, parent, "CooldownFrameTemplate")
     clock:SetAllPoints(icon)
@@ -526,7 +542,9 @@ local function PrepareAuraPool(strip, entry, mode, buffs, debuffs, swipe, hover)
     if swipe then mode = mode .. "Swipe" end
     strip.containers = strip.containers or {}
     local container = strip.containers[mode]
-    if not container then
+    local layout=strip.layout
+    local fresh=not container
+    if fresh then
         container = CreateFrame("AuraContainer", nil, strip, "CustomAuraContainerTemplate")
         strip.containers[mode] = container
         container:Hide()
@@ -534,35 +552,42 @@ local function PrepareAuraPool(strip, entry, mode, buffs, debuffs, swipe, hover)
         container:SetSize(1, 1)
         container:SetUnit(entry.unit)
         container:SetFlowLayoutPadding(0, 0, 0, 0)
-        local filters = AuraUtil.AuraFilters
-        local function Group(key, filter, order)
-            container:AddAuraGroup(key, filter, {
-                maxFrameCount = 6,
-                sortMethod = AuraContainerSortMethod.Default,
-                sortDirection = AuraContainerSortDirection.Normal,
-                initializeFrame = function(button) InitAuraIcon(button, swipe, hover) end,
-                layout = { elementWidth = auraSize, elementHeight = auraSize, elementSpacing = 2,
-                    lineSpacing = 2, groupLineSpacing = 2, layoutIndex = order },
-            })
-        end
-        if debuffs then
-            Group("Debuffs", AuraUtil.CreateFilterString(filters.Harmful, filters.IncludeNameplateOnly), buffs and not entry.hostile and 2 or 1)
-        end
-        if buffs then Group("Buffs", filters.Helpful, debuffs and entry.hostile and 2 or 1) end
     end
+    local filters = AuraUtil.AuraFilters
+    local function Group(key, filter, order, limit)
+        local options={elementWidth=auraSize,elementHeight=auraSize,elementSpacing=layout.gap,
+            lineSpacing=layout.gap,groupLineSpacing=layout.gap,layoutIndex=order}
+        if fresh then
+            container:AddAuraGroup(key, filter, {
+                maxFrameCount=limit, layout=options,
+                sortMethod=AuraContainerSortMethod.Default,
+                sortDirection=AuraContainerSortDirection.Normal,
+                initializeFrame=function(button) InitAuraIcon(button,swipe,hover) end,
+            })
+        else
+            container:SetAuraGroupMaxFrameCount(key,limit)
+            container:SetAuraGroupLayout(key,options)
+        end
+    end
+    if debuffs then
+        Group("Debuffs",AuraUtil.CreateFilterString(filters.Harmful,filters.IncludeNameplateOnly),
+            buffs and not entry.hostile and 2 or 1,layout.debuffs)
+    end
+    if buffs then Group("Buffs",filters.Helpful,debuffs and entry.hostile and 2 or 1,layout.buffs) end
     local direction = AnchorUtil.FlowDirection
     local edge
     if strip.vertical then
-        edge = strip.left and "TOPRIGHT" or "TOPLEFT"
+        edge = (layout.reverse and "BOTTOM" or "TOP") .. (strip.left and "RIGHT" or "LEFT")
         container:SetFlowLayoutAxis(AnchorUtil.FlowLayoutAxis.Vertical)
         container:SetFlowLayoutMaximumLineSize(strip.lineSize)
-        container:SetFlowLayoutGrowthDirection(strip.left and direction.Left or direction.Right, direction.Down)
+        container:SetFlowLayoutGrowthDirection(strip.left and direction.Left or direction.Right, layout.reverse and direction.Up or direction.Down)
     else
         edge = (strip.above and "BOTTOM" or "TOP") .. (strip.mirrored and "RIGHT" or "LEFT")
         container:SetFlowLayoutAxis(AnchorUtil.FlowLayoutAxis.Horizontal)
-        container:SetFlowLayoutMaximumLineSize(132)
+        container:SetFlowLayoutMaximumLineSize(strip.lineSize)
         container:SetFlowLayoutGrowthDirection(strip.mirrored and direction.Left or direction.Right, strip.above and direction.Up or direction.Down)
     end
+    strip.edge=edge
     container:SetFlowLayoutAnchorPoint(edge)
     container:ClearAllPoints()
     container:SetPoint(edge, strip, edge, 0, 0)
@@ -593,8 +618,7 @@ local function ConfigureAuras(strip, entry, buffs, debuffs)
     if not mode then SelectAuraPool(strip, nil) return end
     local default = PrepareAuraPool(strip, entry, mode, buffs, debuffs, swipe, positive and not Frames:NeedsHealth(condition))
     SelectAuraPool(strip, default)
-    strip.samples = buffs and (debuffs and {135987, 136243} or {135987}) or {136243}
-    if strip.vertical and buffs and debuffs and entry.hostile then strip.samples = {136243, 135987} end
+    strip.debuffsFirst=entry.hostile
     if condition == "either" and positive then
         -- Both native pools are configured here, never lazily on a combat
         -- aura event. A known public debuff can remove the health gate.
@@ -624,28 +648,38 @@ local function ShowAuras(strip, enabled, previewed)
         if icon.sampleClock then icon.sampleClock:Hide() end
     end
     if previewed then
-        local edge = strip.vertical and (strip.left and "TOPRIGHT" or "TOPLEFT")
-            or (strip.above and "BOTTOM" or "TOP") .. (strip.mirrored and "RIGHT" or "LEFT")
-        for index, texture in ipairs(strip.samples) do
+        local edge,step=strip.edge,strip.layout.step
+        local index=0
+        local function PreviewIcon(texture,line,offset)
+            index=index+1
             local icon = strip.icons[index] or strip:CreateTexture(nil, "ARTWORK")
             strip.icons[index] = icon
             icon:SetSize(auraSize, auraSize)
             icon:ClearAllPoints()
             if strip.vertical then
-                local column = math.floor((index - 1) / strip.lineSlots)
-                local row = (index - 1) % strip.lineSlots
-                icon:SetPoint(edge, strip, edge, column * (strip.left and -22 or 22), -row * 22)
+                icon:SetPoint(edge,strip,edge,line*(strip.left and -step or step),offset*(strip.layout.reverse and step or -step))
             else
-                icon:SetPoint(edge, strip, edge, (index - 1) * (strip.mirrored and -22 or 22), 0)
+                icon:SetPoint(edge,strip,edge,offset*(strip.mirrored and -step or step),line*(strip.above and step or -step))
             end
             icon:SetTexture(texture)
             icon:Show()
             if strip.swipe then
                 icon.sampleClock = icon.sampleClock or NewAuraSwipe(strip, icon)
-                icon.sampleClock:SetCooldown(GetTime() - index * 40, 120)
+                icon.sampleClock:SetCooldown(GetTime() - (index * 37 % 115), 120)
                 icon.sampleClock:Show()
             end
         end
+        -- Match the native group boundaries even when the last line is partial.
+        local lineStart=0
+        local function PreviewGroup(count,first,second)
+            for i=0,count-1 do
+                PreviewIcon(i%2==0 and first or second,lineStart+math.floor(i/strip.lineSlots),i%strip.lineSlots)
+            end
+            lineStart=lineStart+math.ceil(count/strip.lineSlots)
+        end
+        if strip.debuffsFirst then PreviewGroup(strip.layout.debuffs,136243,136118) end
+        PreviewGroup(strip.layout.buffs,135987,135932)
+        if not strip.debuffsFirst then PreviewGroup(strip.layout.debuffs,136243,136118) end
     end
 end
 
@@ -941,7 +975,7 @@ local function OutlineKind(flags)
     return outline
 end
 
-local function TextOutline(text,mode,original)
+local function TextOutline(text,mode,original,sizeDelta)
     local face,size,flags=text:GetFont()
     if isSecret(face) or isSecret(size) or isSecret(flags) or type(face)~="string" or type(size)~="number" then return end
     local current=OutlineKind(flags)
@@ -970,7 +1004,11 @@ local function TextOutline(text,mode,original)
     end
     -- In the inherited alias case establish a confirmed native request once
     -- rather than trusting the ambiguous metadata for later transitions.
-    if current==wanted and not inheritedAlias then return end
+    local base=size
+    local prior=text.dockFontAdjustment
+    if prior and prior.face==face and prior.applied==size then base=prior.base end
+    local desired=sizeDelta and math.max(1,base+sizeDelta) or size
+    if current==wanted and not inheritedAlias and desired==size then return end
     local parts={}
     for flag in (flags or ""):gmatch("[^,%s]+") do
         if flag~="OUTLINE" and flag~="THICKOUTLINE" then parts[#parts+1]=flag end
@@ -979,14 +1017,19 @@ local function TextOutline(text,mode,original)
     -- styles: a direct Thick → Outline transition can leave the thick bit
     -- active. Keep the same face/size and all unrelated flags on both calls.
     if current~="" and wanted~="" then
-        if text:SetFont(face,size,table.concat(parts,","))==false then
+        local accepted,cleared=pcall(text.SetFont,text,face,size,table.concat(parts,","))
+        if not accepted or cleared==false then
             if inheritedAlias then text.dockDefaultOutline=nil end
             return
         end
         text.dockAppliedThick=nil
     end
     if wanted~="" then parts[#parts+1]=wanted end
-    local success=text:SetFont(face,size,table.concat(parts,","))
+    local accepted,success=pcall(text.SetFont,text,face,desired,table.concat(parts,","))
+    if not accepted then return end
+    if success~=false and sizeDelta then
+        text.dockFontAdjustment=desired~=base and {face=face,base=base,applied=desired} or nil
+    end
     if success==false then return end
     text.dockAppliedThick=nil
     -- Cache only a confirmed successful thick request, and only public
@@ -1257,6 +1300,13 @@ local function Create(entry)
     overlay:SetAllPoints()
     overlay:SetFrameLevel(frame.health:GetFrameLevel() + 4)
     frame.caption, frame.readout = Text(overlay), Text(overlay)
+    -- These two runs share one existing name lane; no new caption row.
+    frame.titleRun, frame.classDetail = Text(overlay), Text(overlay)
+    for _,run in ipairs({frame.titleRun,frame.classDetail}) do
+        run:SetJustifyH("LEFT")
+        run:SetMaxLines(1)
+        run:Hide()
+    end
     frame.nameTag = CreateFrame("Frame", nil, frame)
     Dock.Theme.Backdrop(frame.nameTag, "plaque")
     frame.nameTag:Hide()
@@ -1285,13 +1335,14 @@ end
 
 local function Geometry(get)
     local name=get("Name")
-    local title = name=="above" and 17 or 0
+    local title = name=="above" and (get("LargerName") and 20 or 17) or 0
     local resource = get("Resource") and (get("ResourceText") == "none" and 10 or 16) or 0
     local height = get("Height")
     if name=="nameplate" then
         local _,size=GameFontHighlightSmall:GetFont()
         if isSecret(size) or type(size)~="number" or size<=0 then size=12 end
         size=Dock.Fonts.Size(size,"frames")
+        size=size+(get("LargerName") and 2 or 0)
         title=math.max(9,math.ceil(size*.6))
         height=math.max(24,height,math.ceil(size*1.5))
     end
@@ -1310,19 +1361,30 @@ local function VerticalGeometry(get)
     if isSecret(size) or type(size)~="number" or size<=0 then size=12 end
     size=Dock.Fonts.Size(size,"frames")
     local line=math.ceil(size*1.2)+3
+    local nameSize=size+(get("LargerName") and 2 or 0)
     local width,height=get("Width"),get("Height")
     local name,power=get("Name"),get("PowerLayout")
     local letters=name=="nameplate"
-    if letters then name="hidden" end
+    -- Upright glyphs stay in the spine. Their optional class/level legend
+    -- uses a horizontal caption clear of the portrait and health/power.
+    local classCaption = letters and get("ShowClass")
+    if letters then name=classCaption and "below" or "hidden" end
     local healthText,resourceText=get("HealthText"),get("ResourceText")
     local valueLines=healthText=="both" and 2 or healthText~="none" and 1 or 0
     local position=get("ValuePosition")
     local budget=math.ceil(size*(healthText=="percent" and 2.7 or healthText=="combined" and 10 or 6)+10)
     local externalHP=valueLines>0 and (position=="below" or (position=="auto" and (letters or width<budget)))
     local valueHeight=line*valueLines
-    local title=name=="hidden" and 0 or line+4
+    local title=name=="hidden" and 0 or (classCaption and line or math.ceil(nameSize*1.2)+3)+4
     local titleWidth=get("CaptionWidth")
     if titleWidth==0 then titleWidth=math.max(124,math.ceil(size*11),width) end
+    if classCaption then
+        titleWidth=math.max(titleWidth,math.ceil(size*14))
+    elseif name~="hidden" and get("ShowClass") then
+        if get("CaptionWidth")==0 then
+            titleWidth=math.max(titleWidth,math.ceil(size*20))
+        end
+    end
     local railWidth=(power=="attached" or power=="separate") and get("PowerWidth") or 0
     local railGap=power=="separate" and 5 or 0
     local sign=get("ResourceLeft") and -1 or 1
@@ -1335,7 +1397,7 @@ local function VerticalGeometry(get)
     local mount=get("Mount")
     if mount=="hidden" then diameter=0 end
     local overlap=name=="plate" and mount=="top" and 2 or math.min(7,math.floor(diameter/5))
-    local letterStep=math.ceil(size*1.12)+1
+    local letterStep=math.ceil(nameSize*1.12)+1
     local letterStart=3+(mount=="top" and overlap or 0)
     local bottomClearance=3+(mount=="bottom" and overlap or 0)
     if letters then
@@ -1362,40 +1424,37 @@ local function VerticalGeometry(get)
     local outside=math.max(diameter,title>0 and titleWidth or 0,footer>0 and labelWidth or 0)/2
     local contentLeft,contentRight=center-assembly/2,center+assembly/2
     local left,right=math.min(contentLeft,center-outside),math.max(contentRight,center+outside)
-    local relative = get("AuraScale") / get("Scale")
-    local maxIcons = (get("ShowBuffs") and 6 or 0) + (get("ShowDebuffs") and 6 or 0)
-    local slots = math.max(1, math.min(12, math.floor((height / relative + 2) / (auraSize + 2))))
-    local lineMax = slots * (auraSize + 2) - 2
-    local cols = math.ceil(maxIcons / slots)
-    local auraWidth = math.max(0, cols * (auraSize + 2) - 2) * relative
-    local auraHeight = math.max(0, math.min(maxIcons, slots) * (auraSize + 2) - 2) * relative
+    local layout=AuraLayout(get,height)
+    local relative=layout.relative
+    local auraWidth,auraHeight=layout.depth*relative,layout.span*relative
+    local auraTop=meterTop+(layout.reverse and height-auraHeight or 0)
     local auraLeft = get("AuraAbove") -- mapped to VerticalAuraLeft by Field
     -- Portrait lips may project into the first or last icon.
-    if above>0 or (below>0 and auraHeight>height-overlap) then
+    if above>0 or (below>0 and auraTop+auraHeight>meterTop+height-overlap) then
         contentLeft=math.min(contentLeft,center-diameter/2)
         contentRight=math.max(contentRight,center+diameter/2)
     end
-    if meterTop+auraHeight>bodyEnd then contentLeft,contentRight=left,right end
+    if auraTop+auraHeight>bodyEnd or auraTop<meterTop then contentLeft,contentRight=left,right end
     local auraX = auraLeft and contentLeft - 4 or contentRight + 4
-    if maxIcons > 0 then
+    if auraWidth > 0 then
         if auraLeft then left = math.min(left, auraX - auraWidth)
         else right = math.max(right, auraX + auraWidth) end
     end
-    local visualHeight = math.max(total, maxIcons > 0 and meterTop + auraHeight or 0)
+    local visualHeight = math.max(total, auraTop+auraHeight)
     return {
         width=width, height=height, total=total, title=title, titleWidth=titleWidth,
         diameter=diameter, portraitY=portraitY, titleY=titleY, center=center, bottomBar=bottom,
         letterStep=letterStep, letterStart=letterStart, letterSpace=height-letterStart-bottomClearance-(not externalHP and valueHeight or 0),
-        plate=name=="plate", assembly=assembly, overlap=overlap,
+        classCaption=classCaption, plate=name=="plate", assembly=assembly, overlap=overlap,
         meterTop=meterTop, resource=railWidth, railX=railX, footerTop=footerTop,
         footerLines=footerLines, footer=footer, labelWidth=labelWidth,
         powerTop=footerTop+healthFooter, powerFooter=powerFooter,
         healthFooter=healthFooter, externalHP=externalHP, separateCaptions=separateCaptions,
 
         valueLines=valueLines, valueTop=valueTop, valueHeight=valueHeight, valueWidth=externalHP and labelWidth or width,
-        auraLeft=auraLeft, auraX=auraX, auraTop=meterTop, relative=relative,
-        auraSlots=slots, auraLine=lineMax, auraWidth=auraWidth, auraHeight=auraHeight,
-        left=left, right=right, top=total/2, bottom=total/2-visualHeight,
+        auraLeft=auraLeft, auraX=auraX, auraTop=auraTop, relative=relative,
+        layout=layout, auraSlots=layout.slots, auraLine=layout.lineSize, auraWidth=auraWidth, auraHeight=auraHeight,
+        left=left, right=right, top=total/2-math.min(0,auraTop), bottom=total/2-visualHeight,
     }
 end
 
@@ -1408,7 +1467,8 @@ end
 function Frames:VisualBounds(profile, entry)
     local get = SettingsGetter(profile, entry.key)
     if get("Orientation") == "vertical" then return VerticalGeometry(get) end
-    local w, h = get("Width"), Geometry(get)
+    local h = Geometry(get)
+    local w = get("Width")
     return {left=-w/2, right=w/2, top=h/2, bottom=-h/2}
 end
 
@@ -1588,7 +1648,9 @@ local function OrientVertical(frame, get, modern)
     end
     frame.label:Hide()
     frame.heading:Hide()
-    local captionTop=g.titleY+(get("Mount")=="top" and get("Name")~="below" and g.overlap or 0)
+    frame.titleAlign=nameAlign
+    frame.titleWidth=math.max(1,g.titleWidth-(g.plate and 14 or 6))
+    local captionTop=g.titleY+(not g.classCaption and get("Mount")=="top" and get("Name")~="below" and g.overlap or 0)
     if g.plate then
         frame.caption:ClearAllPoints()
         frame.caption:SetPoint("LEFT",frame.nameTag,"LEFT",7,0)
@@ -1622,7 +1684,7 @@ local function OrientVertical(frame, get, modern)
             local oldFace,oldSize,flags=letter:GetFont()
             if not isSecret(face) and not isSecret(size) and not isSecret(oldFace)
                 and not isSecret(oldSize) and not isSecret(flags) and type(face)=="string" and type(size)=="number"
-                and (face~=oldFace or size~=oldSize) then letter:SetFont(face,size,flags or "") end
+                and (face~=oldFace or size~=oldSize) then pcall(letter.SetFont,letter,face,size,flags or "") end
             TextOutline(letter,get("TextOutline"),"OUTLINE")
             AlignedText(letter,shell,nameAlign,g.width-4,0,-g.letterStart-(i-1)*g.letterStep,true)
             letter:SetWordWrap(false)
@@ -1640,8 +1702,9 @@ local function OrientVertical(frame, get, modern)
 
     local strip = frame.auras
     strip.vertical, strip.left, strip.lineSlots, strip.lineSize = true, g.auraLeft, g.auraSlots, g.auraLine
+    strip.layout=g.layout
     strip:SetScale(g.relative)
-    strip:SetSize(math.max(1, g.auraWidth / g.relative), math.max(1, g.auraLine))
+    strip:SetSize(math.max(1, g.auraWidth / g.relative), math.max(1, g.layout.span))
     strip:ClearAllPoints()
     strip:SetPoint(g.auraLeft and "TOPRIGHT" or "TOPLEFT", frame, "TOP",
         g.auraX / g.relative, -g.auraTop / g.relative)
@@ -1671,10 +1734,34 @@ local function Orient(frame, entry)
     local function get(field) return Frames:Read(settings, entry.key, Frames:Field(settings, entry.key, field)) end
     local vertical, modern = get("Orientation")=="vertical",get("Style")=="modern"
     local outline=get("TextOutline")
-    for _,text in ipairs({frame.independent,frame.label,frame.heading,frame.hpText,frame.hpMax,frame.powerText,frame.powerMax,frame.caption}) do
-        TextOutline(text,outline)
+    local plate=get("Name")=="nameplate"
+    frame.largeTitle=get("LargerName")
+    local nameSize=frame.largeTitle and 2 or 0
+    local metaSize=-1
+    for _,text in ipairs({frame.independent,frame.hpText,frame.hpMax,frame.powerText,frame.powerMax}) do TextOutline(text,outline) end
+    for _,text in ipairs({frame.label,frame.heading,frame.caption}) do
+        TextOutline(text,outline,nil,(vertical and plate and get("ShowClass") and text==frame.caption) and metaSize or nameSize)
     end
-    for _,text in ipairs({frame.plateName,frame.readout}) do TextOutline(text,outline,"OUTLINE") end
+    TextOutline(frame.plateName,outline,"OUTLINE",nameSize)
+    TextOutline(frame.readout,outline,"OUTLINE")
+    -- These reusable runs can switch between ordinary and nameplate defaults.
+    local default=plate and "OUTLINE" or frame.label.dockDefaultOutline
+    for _,run in ipairs({frame.titleRun,frame.classDetail}) do
+        if run.dockTitleDefault~=default then
+            run.dockTitleDefault,run.dockDefaultOutline=default,nil
+        end
+        TextOutline(run,outline,default,run==frame.titleRun and nameSize or metaSize)
+        local reference=plate and frame.plateName or vertical and frame.caption or frame.label
+        if reference.GetShadowOffset and reference.GetShadowColor then
+            local x,y=reference:GetShadowOffset()
+            local r,g,b,a=reference:GetShadowColor()
+            if not isSecret(x) and not isSecret(y) and type(x)=="number" and type(y)=="number" then run:SetShadowOffset(x,y) end
+            if not isSecret(r) and not isSecret(g) and not isSecret(b) and not isSecret(a)
+                and type(r)=="number" and type(g)=="number" and type(b)=="number" and type(a)=="number" then run:SetShadowColor(r,g,b,a) end
+        end
+        run:Hide()
+    end
+    frame.titleCache=nil
     for _,letter in ipairs(frame.letters) do
         TextOutline(letter,outline,"OUTLINE")
         letter:Hide()
@@ -1734,9 +1821,12 @@ local function Orient(frame, entry)
     local function Fit(text, parent, inset, alignment, left, right, y)
         local pad = math.max(5, diameter - inset)
         local leftPad,rightPad=(mirror and 5 or pad)+(left or 0),(mirror and pad or 5)+(right or 0)
+        local shellWidth=width-(text==frame.heading and 0 or inset)
+        local meterInset=modern and 1 or shellWidth/128
+        if (text==frame.label and (name=="inside" or name=="stacked")) or (text==frame.heading and name=="above") or text==frame.plateName then
+            frame.titleAlign,frame.titleWidth=alignment,math.max(1,shellWidth-2*meterInset-leftPad-rightPad)
+        end
         if frame.isPlate and (text==frame.plateName or text==frame.readout or text==frame.hpText) then
-            local shellWidth=width-inset
-            local meterInset=modern and 1 or shellWidth/128
             AlignedText(text,parent,alignment,shellWidth-2*meterInset-leftPad-rightPad,
                 (leftPad-rightPad)/2,y or 0,false)
         else
@@ -1795,10 +1885,16 @@ local function Orient(frame, entry)
     frame.heading:SetShown(name=="above")
     value:SetShown(hasValues)
     frame.powerText:SetShown(get("ResourceText") ~= "none")
-    frame.auras.mirrored, frame.auras.above = mirror, get("AuraAbove")
-    frame.auras:ClearAllPoints()
-    frame.auras:SetPoint((frame.auras.above and "BOTTOM" or "TOP") .. side, frame,
-        (frame.auras.above and "TOP" or "BOTTOM") .. side, mirror and -4 or 4, frame.auras.above and 4 or -4)
+    local strip=frame.auras
+    local layout=AuraLayout(get,width-8)
+    strip.layout,strip.lineSlots,strip.lineSize=layout,layout.slots,layout.lineSize
+    strip.mirrored,strip.above=mirror~=layout.reverse,get("AuraAbove")
+    strip:SetSize(math.max(1,layout.span),math.max(1,layout.depth))
+    strip:ClearAllPoints()
+    local start=strip.mirrored and "RIGHT" or "LEFT"
+    strip:SetPoint((strip.above and "BOTTOM" or "TOP")..start,frame,
+        (strip.above and "TOP" or "BOTTOM")..start,(strip.mirrored and -4 or 4)/layout.relative,
+        (strip.above and 4 or -4)/layout.relative)
 end
 
 local function CompactAmount(amount)
@@ -1861,29 +1957,133 @@ local function Value(text, mode, current, maximum, unit, sample, power, powerTyp
     end
 end
 
-local function StackName(frame,name,level)
+-- Only a real player can supply a player class. Creature UnitClass results
+-- are not a substitute. No secret value becomes a key, comparison, glyph
+-- sequence or cached colour. The palette and localized spelling are WoW's.
+local function ClassIdentity(entry, sample)
+    local label, token
+    if sample and entry.unit ~= "player" then
+        token = entry.hostile and "WARRIOR" or "PRIEST"
+        label = LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[token]
+    else
+        local ok, player = pcall(UnitIsPlayer, entry.unit)
+        if not ok or isSecret(player) or not player then return end
+        ok, label, token = pcall(UnitClass, entry.unit)
+        if not ok then return end
+    end
+    if isSecret(token) or type(token) ~= "string" then return end
+    local color = RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
+    if isSecret(color) then return end
+    if not color and C_ClassColor and C_ClassColor.GetClassColor then
+        local ok, native = pcall(C_ClassColor.GetClassColor, token)
+        if ok and not isSecret(native) then color = native end
+    end
+    if isSecret(color) or type(color) ~= "table" then return end
+    local r,g,b = color.r,color.g,color.b
+    local function channel(x)
+        return not isSecret(x) and type(x)=="number" and x>=0 and x<=1
+    end
+    if not channel(r) or not channel(g) or not channel(b) then return end
+    local hex = ("|cff%02x%02x%02x"):format(math.floor(r*255+.5),math.floor(g*255+.5),math.floor(b*255+.5))
+    if isSecret(label) or type(label)~="string" or label=="" then return hex end
+    return hex,label
+end
+
+local function WriteName(text, name, hex, suffix)
+    if isSecret(name) then
+        -- The native formatter can accept a restricted name as data; Lua
+        -- never formats, measures, or caches it. Fail back to WoW's raw
+        -- name if this client refuses rich formatting in this context.
+        if hex or suffix then
+            local ok=pcall(text.SetFormattedText,text,hex and "%s%s|r%s" or "%s%s%s",hex or "",name,suffix or "")
+            if ok then return end
+        end
+        text:SetText(name)
+        return
+    end
+    if type(name)~="string" then text:SetText(name);return end
+    if hex then name=hex..name.."|r" end
+    if suffix then name=name..suffix end
+    text:SetText(name)
+    return name
+end
+
+-- Shape public glyphs at two sizes; never inspect a live FontString's width.
+-- If explicit public-string measurement is unavailable, the bounded native
+-- single-run path still renders the entire title inline, including opaque names.
+local function InlineTitle(frame,text,name,hex,level,classText,class)
+    local levelText=level and ("|cffffd36a"..level.."|r")
+    local meta=levelText
+    if classText then meta=meta and meta.." "..classText or classText end
+    local suffix=meta and ((level and not classText and not frame.largeTitle and " - " or " ")..meta)
+    local public=not isSecret(name) and type(name)=="string"
+    local rich=public and (classText or (level and frame.largeTitle)) and frame.titleWidth
+    local cache=frame.titleCache
+    if rich and cache and cache.text==text and cache.name==name and cache.hex==hex and cache.meta==meta then
+        return cache.rendered,cache.width
+    end
+    frame.titleRun:Hide()
+    frame.classDetail:Hide()
+    frame.titleCache=nil
+    if not rich then return WriteName(text,name,hex,suffix) end
+    local rendered=(hex and hex..name.."|r" or name)..suffix
+    local function width(run,s)
+        local ok,w=pcall(run.GetUnboundedStringWidthForText,run,s)
+        if ok and not isSecret(w) and type(w)=="number" and w>0 and w<100000 then return math.ceil(w)+1 end
+    end
+    local nr,mr=frame.titleRun,frame.classDetail
+    local fullName=width(nr,name)
+    local digits=level and tostring(level)
+    local plain=classText and ((digits and digits.." " or "").."("..class..")") or digits
+    local fullMeta=width(mr,plain)
+    local reserve=digits and width(mr,digits) or 0
+    local lane=frame.titleWidth
+    local occupied
+    if fullName and fullMeta and reserve and lane>=reserve+8 and (digits or lane>fullName+3) then
+        local gap=2
+        local nw=math.min(fullName,lane-reserve-gap)
+        local mw=math.max(0,math.min(fullMeta,lane-nw-gap))
+        occupied=nw+(mw>0 and gap+mw or 0)
+        local justify=frame.titleAlign
+        local x=justify=="RIGHT" and -occupied or justify=="CENTER" and -occupied/2 or 0
+        -- A space keeps the underlying lane's native line box intact.
+        text:SetText(" ")
+        nr:ClearAllPoints(); nr:SetPoint("LEFT",text,justify,x,0)
+        nr:SetWidth(nw);WriteName(nr,name,hex);nr:Show()
+        if mw>0 then
+            mr:ClearAllPoints();mr:SetPoint("LEFT",nr,"RIGHT",gap,0)
+            mr:SetWidth(mw);mr:SetText(meta);mr:Show()
+        end
+    else
+        WriteName(text,name,hex,suffix)
+    end
+    frame.titleCache={text=text,name=name,hex=hex,meta=meta,rendered=rendered,width=occupied}
+    return rendered,occupied
+end
+
+local function StackName(frame,name,level,hex)
     local g=frame.dockVisualBounds
     if isSecret(name) or type(name)~="string" then
         for _,letter in ipairs(frame.letters) do letter:Hide() end
         g.lastName=nil
-        frame.plateName:SetText(name)
+        WriteName(frame.plateName,name,hex,level and (" |cffffd36a"..level.."|r"))
         frame.plateName:Show()
         return
     end
     if level and g.slots<2 then level=nil end
-    if g.lastName==name and g.lastLevel==level then return end
-    g.lastName,g.lastLevel=name,level
+    if g.lastName==name and g.lastLevel==level and g.lastHex==hex then return end
+    g.lastName,g.lastLevel,g.lastHex=name,level,hex
     frame.plateName:Hide()
     local limit=g.slots-(level and 1 or 0)
     local n=0
     -- Keep UTF-8 characters intact, including Cyrillic player names.
     for glyph in name:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
         if n==limit then
-            if n>0 then frame.letters[n]:SetText("…") end
+            if n>0 then WriteName(frame.letters[n],"…",hex) end
             break
         end
         n=n+1
-        frame.letters[n]:SetText(glyph)
+        WriteName(frame.letters[n],glyph,hex)
         frame.letters[n]:Show()
     end
     if level then
@@ -1898,26 +2098,35 @@ local function Paint(frame, entry, sample)
     local unit, key = entry.unit, entry.key
     local name = sample or UnitName(unit)
     local stacked=frame.isPlate and frame.dockVertical
-    local stackLevel
-    if Frames:Active(settings, key, "ShowLevel") and (frame.isPlate or Frames:Active(settings, key, "Name") ~= "hidden") and not isSecret(name) and name then
-        local level = UnitLevel(sample and "player" or unit)
-        if not isSecret(level) and type(level) == "number" and level > 0 then
-            if stacked then stackLevel=level else name = name .. " - |cffffd36a" .. level .. "|r" end
-        end
+    local hasTitle = frame.isPlate or Frames:Active(settings, key, "Name") ~= "hidden"
+    local tint = hasTitle and Frames:Active(settings, key, "ClassColorName")
+    local showClass = hasTitle and Frames:Active(settings, key, "ShowClass")
+    local hex, class
+    if tint or showClass then hex, class = ClassIdentity(entry, sample) end
+    local nameHex = tint and hex or nil
+    local classText = showClass and hex and class and (hex.."("..class..")|r") or nil
+    local level
+    if hasTitle and Frames:Active(settings, key, "ShowLevel") then
+        local ok,n = pcall(UnitLevel,sample and "player" or unit)
+        if ok and not isSecret(n) and type(n) == "number" and n > 0 then level=n end
     end
-    if stacked then StackName(frame,name,stackLevel)
-    elseif frame.isPlate then frame.plateName:SetText(name)
+    if stacked then
+        -- The explicitly upright name keeps its level in the letter column.
+        if frame.dockVisualBounds.classCaption then frame.caption:SetText(classText or "") end
+        StackName(frame,name,level,nameHex)
+    elseif frame.isPlate then InlineTitle(frame,frame.plateName,name,nameHex,level,classText,class)
     elseif frame.dockVertical then
-        frame.caption:SetText(name)
+        local rendered,used = InlineTitle(frame,frame.caption,name,nameHex,level,classText,class)
         local g=frame.dockVisualBounds
         -- Only resize the decorative plaque. Keep frame and aura anchors stable.
         if g.autoTag then
             if isSecret(name) or type(name)~="string" then
                 if g.tagName then frame.nameTag:SetWidth(g.titleWidth) end
                 g.tagName=nil
-            elseif g.tagName~=name then
-                g.tagName=name
-                local ok,w=pcall(frame.caption.GetUnboundedStringWidthForText,frame.caption,name)
+            elseif g.tagName~=rendered then
+                g.tagName=rendered
+                local ok,w=true,used
+                if not w then ok,w=pcall(frame.caption.GetUnboundedStringWidthForText,frame.caption,rendered) end
                 local width=g.titleWidth
                 if ok and not isSecret(w) and type(w)=="number" and w>0 then
                     width=math.min(width,math.max(48,math.ceil(w)+20))
@@ -1926,8 +2135,13 @@ local function Paint(frame, entry, sample)
             end
         end
     else
-        frame.label:SetText(name)
-        frame.heading:SetText(name)
+        local above=Frames:Active(settings,key,"Name")=="above"
+        local text=above and frame.heading or frame.label
+        local inactive=above and frame.label or frame.heading
+        local meta=level and ("|cffffd36a"..level.."|r")
+        if classText then meta=meta and meta.." "..classText or classText end
+        WriteName(inactive,name,nameHex,meta and ((level and not classText and " - " or " ")..meta))
+        InlineTitle(frame,text,name,nameHex,level,classText,class)
     end
     if not frame.dockVertical and Frames:Active(settings, key, "Name") == "above" then
         local reaction = not sample and entry.hostile and UnitReaction(unit, "player")

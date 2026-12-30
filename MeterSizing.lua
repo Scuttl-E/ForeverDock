@@ -445,8 +445,9 @@ local function addHistory(f, root)
         and C_DamageMeter.GetCombatSessionFromID) then return end
     local sessions = C_DamageMeter.GetAvailableCombatSessions()
     if not readable(sessions) then return end
-    for i = #sessions, math.max(1,#sessions-11), -1 do
-        local entry = sessions[i]
+    -- Match the native history order; only the menu height is bounded, not the fight count.
+    root:SetScrollMode(300)
+    for _, entry in ipairs(sessions) do
         if readable(entry) then
             local id, name = entry.sessionID, entry.name
             if not secret(id) and type(id) == "number" then

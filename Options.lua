@@ -160,7 +160,7 @@ function UI.Counter(parent, x, y, width, adjust)
     local function apply(value)
         if not c.enabled or not Dock:CanEditFloatingOpacity() then return end
         if value == "auto" and c.auto == "gap" then return adjust("auto") end
-        if value == "auto" and (c.auto == "letters" or c.auto == "portrait" or c.auto == "caption") then value = 0 end
+        if value == "auto" and (c.auto == "letters" or c.auto == "portrait" or c.auto == "caption" or c.auto=="slots") then value = 0 end
         if type(value) ~= "number" then return end
         value = math.max(c.low, math.min(c.high, math.floor(value / c.step + 0.5) * c.step))
         if c.auto == "letters" and value > 0 and value < 3 then value = 3 end
@@ -417,7 +417,7 @@ local function UpdatePanelSize()
     local desired = activePage == "quick" and math.max(565, contentHeight + pageOffset + 12) or 565
     panelHeight = math.max(565, math.min(desired, Dock.Canvas:GetHeight() - 24))
     panel:SetSize(windowWidth, panelHeight)
-    local visibleHeight = panelHeight - pageOffset - 12
+    local visibleHeight = panelHeight - pageOffset - 12 - (page.headerHeight or 0)
     page.scroll:SetSize(panelWidth, visibleHeight)
     page.frame:SetSize(panelWidth, math.max(visibleHeight, contentHeight))
     local limit = math.max(0, contentHeight - visibleHeight)
@@ -445,8 +445,60 @@ local function CloseOpacityRules()
     ruleEditor.frame:Hide()
 end
 
-function Options.SetLayoutPreview(role)
+-- The inspector borrows the actual menu controls. Remember navigation state,
+-- never the underlying settings: changes made in the inspector must survive Done.
+function layoutEditor.RememberMenu(session)
+    session.disclosures,session.selections={},{}
+    local function remember(frame)
+        if frame then session.disclosures[frame]=frame:IsShown() end
+    end
+    remember(layoutEditor.position)
+    remember(visibilityControls)
+    for role,section in pairs(layoutEditor.sections) do
+        session.selections[role]=section.grid.selected
+        remember(section.nativeDetails)
+        for _,block in ipairs(section.grid.blocks) do remember(block.details) end
+    end
+    session.expanded=combatGrid.expanded
+    session.rules,session.moreRules=editingAppearance,ruleEditor.moreExpanded
+end
+
+function layoutEditor.RestoreMenu(session)
+    for frame,shown in pairs(session.disclosures) do frame:SetShown(shown) end
+    for role,selected in pairs(session.selections) do layoutEditor.sections[role].grid.selected=selected end
+    combatGrid.expanded=session.expanded
+    if session.rules then
+        local row=appearanceRows[session.rules].frame
+        editingAppearance=session.rules
+        ruleEditor.moreExpanded=session.moreRules
+        ruleEditor.frame:SetParent(row)
+        ruleEditor.frame:ClearAllPoints()
+        ruleEditor.frame:SetPoint("TOPLEFT",row,"BOTTOMLEFT",0,-3)
+        ruleEditor.frame:Show()
+    end
+end
+
+function Options.SetLayoutPreview(role,view,key)
+    local entering=role and not Options.layoutPreview
+    local session=layoutEditor.session
     if role and not Dock:CanEditFloatingOpacity() then return false end
+    if entering then
+        session={role=editedBar,view=layoutEditor.view,button=combatGrid.button,
+            scroll=pages[activePage].scroll:GetVerticalScroll(),offsets={},
+            pair=Options.framePreviewPair,frame=Options.framePreview,
+            timer=layoutEditor.CurrentTimer(),timerPreview=Dock.TimerVisibility:GetSelectedPreview()}
+        if activePage=="combat" and (not view or view==session.view) and role==session.role then
+            local positionHeight=layoutEditor.position:IsShown() and layoutEditor.position:GetHeight() or 0
+            -- The Unit frames menu has a 37-unit hint row that is omitted in the inspector.
+            local strip=layoutEditor.view=="units" and 37 or 0
+            session.offsets[session.view]=math.max(0,session.scroll-positionHeight-strip)
+        elseif activePage=="timers" then
+            session.offsets.timer=math.max(0,session.scroll-46)
+        end
+        layoutEditor.RememberMenu(session)
+        layoutEditor.session=session
+    end
+    if role then editedBar=role end
     Options.framePreview = nil
     Options.framePreviewPair = nil
     Options.layoutPreview = role
@@ -458,15 +510,39 @@ function Options.SetLayoutPreview(role)
     Dock.LootRolls:SetPreview(role)
     local toolbar = layoutEditor.toolbar
     if role then
-        toolbar.title:SetText(role == "offense" and "Offensive layout" or "Support layout")
         panel:Hide()
         toolbar:Show()
+        if entering then
+            layoutEditor.OpenInspector(view or layoutEditor.view,key)
+        elseif session and session.viewing=="timer" then
+            Dock.TimerVisibility:SetSelectedPreview(session.key)
+        end
     elseif toolbar and toolbar:IsShown() then
         layoutEditor.CloseInspector()
         toolbar:Hide()
+        layoutEditor.session=nil
+        if session then
+            editedBar,layoutEditor.view,combatGrid.button=session.role,session.view,session.button
+            layoutEditor.RestoreMenu(session)
+            layoutEditor.SelectTimer(session.timer)
+            layoutEditor.returnScroll=session.scroll
+        end
         panel:Show()
     end
     return true
+end
+
+function layoutEditor.Done()
+    local session=layoutEditor.session
+    Options.SetLayoutPreview(nil)
+    if session and Dock:CanEditFloatingOpacity() then
+        if session.pair then
+            Options.SetFramePreview(session.pair,session.frame,session.pair.grid.partner(session.frame))
+        elseif session.timerPreview then
+            Dock.TimerVisibility:SetSelectedPreview(session.timerPreview)
+        end
+    end
+    Options:Refresh(settings)
 end
 
 -- Pair appearance preview is separate from linked whole-layout editing.
@@ -501,7 +577,7 @@ end
 local function SetPage(requested)
     local page = requested=="units" and "combat" or requested
     if Options.framePreview and (page~=activePage or page=="combat") then Options.StopFramePreview() end
-    if Options.layoutPreview and activePage=="combat" then Options.SetLayoutPreview(nil) end
+    if Options.layoutPreview then Options.SetLayoutPreview(nil) layoutEditor.returnScroll=nil end
     if activePage == "timers" and page ~= "timers" then Dock.TimerVisibility:SetSelectedPreview(nil) end
     CloseOpacityRules()
     if page=="combat" then
@@ -517,6 +593,7 @@ local function SetPage(requested)
     activePage = page
     for key, section in pairs(pages) do
         if section.scroll then section.scroll:SetShown(key == page) end
+        if section.header then section.header:SetShown(key==page) end
     end
     layoutEditor.RefreshSidebarSelection()
     if page == "appearance" then Options.RefreshFonts() else Options.RefreshFontButton() end
@@ -2042,6 +2119,12 @@ local function BuildTimerControls(page)
     local timers = Dock.TimerVisibility
     local selected = timers.displays[1].key
     local swing = timers.displays[1].group == "swings"
+    layoutEditor.CurrentTimer=function() return selected end
+    local edit=UI.primary(pages.timers.frame,"Edit layout",282,4,140,function()
+        local rule=timers:Get(selected)
+        local role=rule=="friendly" and "healing" or rule=="enemy" and "offense" or editedBar
+        Options.SetLayoutPreview(role,"timer",selected)
+    end)
     layoutEditor.SelectTimer = function(key)
         for _, display in ipairs(timers.displays) do
             if display.key == key then selected, swing = key, display.group == "swings" break end
@@ -2166,6 +2249,7 @@ local function BuildTimerControls(page)
         local size, alpha = timers:GetScale(selected), timers:GetOpacity(selected)
         reset:SetEnabled(editable and enabled)
         local inspecting = layoutEditor.side and layoutEditor.side.content == page
+        edit:SetEnabled(editable and enabled)
         preview:SetShown(not inspecting)
         manager:SetShown(not inspecting)
         dropdown:SetEnabled(not inspecting)
@@ -2259,13 +2343,21 @@ end
 
 local function EditFloatingBar(role)
     if editedBar ~= role then
-        if Options.framePreview then Options.StopFramePreview() end
+        local live=Options.framePreviewPair~=nil
+        if live then Options.StopFramePreview() end
         Dock.TimerVisibility:SetSelectedPreview(nil)
         CloseOpacityRules()
+        editedBar, combatGrid.button = role, 1
         if Options.layoutPreview then
             Options.SetLayoutPreview(role)
+        else
+            pages.combat.scroll:SetVerticalScroll(0)
+            if live then
+                local section=layoutEditor.sections[role]
+                local selected=section.grid.selected
+                Options.SetFramePreview(section,selected,section.grid.partner(selected))
+            end
         end
-        editedBar, combatGrid.button = role, 1
         Options:Refresh(settings)
     end
 end
@@ -2893,6 +2985,7 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
     Place(page,parent,0,0,panelWidth,1)
     local result={frame=page,selected=player}
     local blocks,topRows={},{}
+    result.blocks=blocks
     local function refresh() Options:Refresh(settings) end
     local function get(key,field) return frames:Active(settings,key,field) end
     local function vertical(key) return get(key,"Orientation")=="vertical" end
@@ -2900,9 +2993,10 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
     local labels={
         Mount="Portrait mount",PowerLayout="Resource mode",CaptionWidth="Name width",PowerWidth="Power size",ValuePosition="Health position",
         Style="Frame style",Orientation="Orientation",PortraitSize="Portrait size",ResourceLeft="Resource side",Visibility="Show frame",Portrait="Portrait",Mirror="Portrait side",
-        Resource="Resource bar",Name="Name display",ShowLevel="Show level",Scale="Overall size",Width="Frame width",
+        Resource="Resource bar",Name="Name display",ShowLevel="Show level",LargerName="Larger name",ClassColorName="Tint player name",ShowClass="Show class",Scale="Overall size",Width="Frame width",
         Height="Health height",Opacity="Opacity",HealthText="Health text",ResourceText="Resource text",
         Align="Base alignment",NameAlign="Name alignment",HealthAlign="Health alignment",TextOutline="Text outline",
+        BuffLimit="Max buffs",DebuffLimit="Max debuffs",AuraSlots="Icons per line",AuraGap="Icon spacing",AuraReverse="Reverse order",
         ShowBuffs="Show buffs",ShowDebuffs="Show debuffs",AuraSwipe="Duration swipe",AuraAbove="Aura position",AuraScale="Aura size",
         Anchor="Vertical anchor",X="Horizontal offset",Y="Vertical offset",KeepNative="Keep WoW target",
         Attention="Only show when",HealthBelow="Health below",LowHealthPulse="Low health pulse",PulseBelow="Pulse below",
@@ -2926,7 +3020,7 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
             and (field~="ResourceText" or get(key,"Resource"))
             and (field~="ResourceLeft" or (get(key,"Resource") and get(key,"Orientation")=="vertical"))
             and ((field~="Mirror" and field~="PortraitSize") or get(key,"Portrait"))
-            and (field~="ShowLevel" or get(key,"Name")~="hidden")
+            and ((field~="LargerName" and field~="ShowLevel" and field~="ShowClass" and field~="ClassColorName") or get(key,"Name")~="hidden")
             and (field~="KeepNative" or (settings.nativeTargetMode or "auto")=="auto")
     end
     local function Row(host,rows,field,height)
@@ -3033,13 +3127,14 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
                 end
                 local range=frames:Range(settings,key,frames:Field(settings,key,field))
                 local portrait=field=="PortraitSize"
+                local slots=field=="AuraSlots"
                 local caption=field=="CaptionWidth"
                 if caption then c.autoSize=math.max(124,get(key,"Width")) end
                 if portrait then c.autoSize=frames:AutoPortraitSize(settings,key) end
                 UI.SetCounter(c,get(key,field),range[1],range[2],percentages[field] and 5 or 10,
                     percentages[field] and "%" or (range[1]<0 and "signed" or ""),allowed(key,field,editable and visible),
-                    1,portrait and "portrait" or caption and "caption" or nil,
-                    caption and "Auto fits the attached tag to readable names. Enter 96 to 320 for a fixed width." or nil,(portrait or caption) and get(key,field)==0)
+                    1,slots and "slots" or portrait and "portrait" or caption and "caption" or nil,
+                    slots and "Type Auto to fit the frame or enter 1 to 40." or caption and "Auto fits the attached tag to readable names. Enter 96 to 320 for a fixed width." or nil,(portrait or caption or slots) and get(key,field)==0)
             end
             if visibleWhen then
                 r.frame:SetShown(any)
@@ -3111,7 +3206,7 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
             always="Always visible, independently of both bars.",
             target="Appears even when both bars are hidden."..target,
             combat="Appears in combat independently of both bars."..target,
-            off="Hidden during play and layout editing. Preview frames can still show it for styling.",
+            off="Hidden during play and layout editing. Live preview can still show it for styling.",
         }
     end)
     local notice=Row(top,topRows,nil,0)
@@ -3169,7 +3264,6 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
     Separate()
     Toggle(top,topRows,"Portrait",horizontal)
     Toggle(top,topRows,"Resource",horizontal)
-    Toggle(top,topRows,"ShowLevel")
     Separate()
     Menu(top,topRows,"Mirror",{false,true},{[false]="Left",[true]="Right"},nil,nil,horizontal)
     Menu(top,topRows,"Mount",{"top","bottom","hidden"},{top="Mounted top",bottom="Mounted bottom",hidden="Hidden"},nil,nil,vertical)
@@ -3246,6 +3340,11 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
         if vertical(key) then return {plate="Attached name tag",nameplate="Nameplate (upright letters)",above="Above frame",below="Below frame",hidden="Hidden"} end
         return {inside="Inside health bar",stacked="Two rows in health bar",nameplate="Nameplate (top edge)",above="Separate bar above",hidden="Hidden"}
     end)
+    Toggle(body,rows,"LargerName")
+    Toggle(body,rows,"ClassColorName")
+    Toggle(body,rows,"ShowLevel")
+    Toggle(body,rows,"ShowClass")
+    Note(body,rows,"Show level and Show class work independently: Ethric 60 (Paladin). Upright names keep the level in the letter column.",44)
     Number(body,rows,"CaptionWidth",function(key)
         return vertical(key) and get(key,"Name")~="hidden" and get(key,"Name")~="nameplate"
     end)
@@ -3279,6 +3378,12 @@ function Options.BuildFrameComparison(parent, targetKey, owner)
         return {[false]="Below",[true]="Above"}
     end)
     Number(body,rows,"AuraScale")
+    Number(body,rows,"BuffLimit",function(key)return get(key,"ShowBuffs") end)
+    Number(body,rows,"DebuffLimit",function(key)return get(key,"ShowDebuffs") end)
+    Number(body,rows,"AuraSlots")
+    Number(body,rows,"AuraGap")
+    Toggle(body,rows,"AuraReverse")
+    Note(body,rows,"Auto fits each row or column to the frame. Extra lines grow away from the frame. Reverse order starts at the opposite end.",50)
     body,rows=Block("Position")
     local positionDetails=body
     Menu(body,rows,"Anchor",layoutEditor.anchors,layoutEditor.anchorNames)
@@ -3352,15 +3457,8 @@ function Options.BuildPairedUnitFrames(parent,role)
     local section={frame=page,role=role}
     local targetKey=role=="healing" and "situationalFriendly" or "situationalEnemy"
     local grid=Options.BuildFrameComparison(page,targetKey,section)
+    section.grid=grid
     local previewRow=CreateFrame("Frame",nil,page)
-    local preview=UI.quiet(previewRow,"Preview frames",14,3,130,function()
-        if Options.framePreviewPair==section then
-            Options.StopFramePreview()
-        else
-            Options.SetFramePreview(section,grid.selected,grid.partner(grid.selected))
-        end
-        Options:Refresh(settings)
-    end)
     local switching=UI.quiet(previewRow,"Bar switching settings",220,3,202,function()
         CloseOpacityRules()
         layoutEditor.view="bar"
@@ -3370,9 +3468,10 @@ function Options.BuildPairedUnitFrames(parent,role)
         scroll:UpdateScrollChildRect()
         scroll:SetVerticalScroll(scroll:GetVerticalScrollRange())
     end)
-    local hint=Label(previewRow,"",153,0,269)
+    local hint=Label(previewRow,"",14,0,408)
     hint:SetHeight(34)
     local native,details=MakeSection(page,nil,190)
+    section.nativeDetails=details
     local nativeToggle=UI.disclosure(native,"Native WoW frames",14,3,408,function()
         details:SetShown(not details:IsShown()) Options:Refresh(settings)
     end)
@@ -3399,18 +3498,17 @@ function Options.BuildPairedUnitFrames(parent,role)
         local previewing=Options.framePreviewPair==section
         previewRow:ClearAllPoints()
         Place(previewRow,page,0,0,panelWidth,37)
-        preview:SetText(previewing and "End preview" or "Preview frames")
-        preview:SetEnabled(editable or previewing)
         local showLink=editable and not previewing and not Options.layoutPreview
         switching:SetShown(not not showLink)
-        hint:SetShown(not showLink)
+        hint:SetShown(not showLink and not Options.layoutPreview)
         hint:SetText(not editable and "Finish combat or Edit Mode to preview."
-            or previewing and "Click a column heading to choose which frame to drag."
-            or "Preview both frames separately from the layout.")
+            or "Click a column heading to choose which frame to drag.")
+        local offset=Options.layoutPreview and 0 or 37
+        previewRow:SetShown(offset>0)
         grid.refresh()
         grid.frame:ClearAllPoints()
-        Place(grid.frame,page,0,37,panelWidth,grid.height)
-        local y=37+grid.height+4
+        Place(grid.frame,page,0,offset,panelWidth,grid.height)
+        local y=offset+grid.height+4
         Dock.Theme.SetSwitch(keep,settings.keepPlayerFrame==true)
         keep:SetEnabled(editable)
         target:Update() target:SetEnabled(editable)
@@ -3436,13 +3534,14 @@ function Options:CancelFramePreview()
     local section=self.framePreviewPair
     self.framePreview,self.framePreviewPair=nil,nil
     if section and panel and panel:IsShown() then
+        Dock.Theme.SetSwitch(layoutEditor.live,false)
         section.refresh()
         UpdatePanelSize()
     end
 end
 
 function layoutEditor.Tab(parent, text, x, y, width, click)
-    local button = Button(parent, text, x, y, width, click, (parent == layoutEditor.setup or parent == layoutEditor.roleHeader) and "tab" or "secondary")
+    local button = Button(parent, text, x, y, width, click, (parent == layoutEditor.setup or parent == layoutEditor.roleHeader or parent == pages.combat.header) and "tab" or "secondary")
     local marker = button:CreateTexture(nil, "OVERLAY")
     marker:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 5, 2)
     marker:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -5, 2)
@@ -3523,7 +3622,7 @@ function layoutEditor.BuildLoot(editor)
             local enabled = c.place ~= "native" and (field[1] ~= "gap" or c.place ~= "custom")
             UI.SetCounter(field.control, c[field[1]], field[3], field[4], field[5], field[6], enabled)
         end
-        help:SetText(active and "Use Preview & arrange and drag the sample stack to set a custom position. Open rolls stay put until the stack clears."
+        help:SetText(active and "Use Edit layout and drag the sample stack to set a custom position. Open rolls stay put until the stack clears."
             or "WoW controls this stack. Choose Always and a placement to preview rolls without situational bars.")
     end
 end
@@ -3532,23 +3631,33 @@ local function BuildCombatPage(root, groups)
     local page = CreateFrame("Frame", nil, root)
     page:SetAllPoints(root)
     layoutEditor.roleHeader = page
+    local header=pages.combat.header
     for index, role in ipairs({ "offense", "healing" }) do
-        local tab = layoutEditor.Tab(page, floatingNames[role], 14 + (index-1)*205, 42, 203,
+        local tab = layoutEditor.Tab(header, floatingNames[role], 14 + (index-1)*205, 36, 203,
             function() EditFloatingBar(role) end)
         tab:SetHeight(29)
         layoutEditor.tabs[role] = tab
     end
     local position = CreateFrame("Frame", nil, page)
-    Place(position, page, 0, 108, panelWidth, 64)
+    Place(position, page, 0, 0, panelWidth, 64)
     position:Hide()
     layoutEditor.position = position
-    layoutEditor.positionToggle = UI.disclosure(page, "Layout position & scale", 14, 77, 220, function()
+    layoutEditor.positionToggle = UI.disclosure(header, "Position & scale", 256, 4, 166, function()
         position:SetShown(not position:IsShown())
+        pages.combat.scroll:SetVerticalScroll(0)
         Options:Refresh(settings)
     end)
     layoutEditor.positionToggle:SetHeight(26)
-    combatGrid.editToggle = UI.primary(page, "Preview & arrange", 242, 77, 180, function()
-        if Options.SetLayoutPreview(editedBar) then Options:Refresh(settings) end
+    layoutEditor.liveLabel=Label(header,"Live preview",14,102,126)
+    layoutEditor.live=Switch(header,146,100,function()
+        local section=layoutEditor.sections[editedBar]
+        local grid=section.grid
+        if Options.framePreviewPair==section then Options.StopFramePreview()
+        else Options.SetFramePreview(section,grid.selected,grid.partner(grid.selected)) end
+        Options:Refresh(settings)
+    end)
+    combatGrid.editToggle = UI.primary(header, "Edit layout", 242, 99, 180, function()
+        Options.SetLayoutPreview(editedBar)
     end)
     combatGrid.editToggle:SetHeight(26)
     layoutEditor.reset = UI.quiet(position, "Reset layout position", 14, 34, 198, function()
@@ -3645,7 +3754,7 @@ local function BuildCombatPage(root, groups)
     layoutEditor.toolbar = toolbar
     toolbar:Hide()
     toolbar:SetFrameStrata("DIALOG")
-    toolbar:SetSize(492, 88)
+    toolbar:SetSize(492, 117)
     toolbar:SetPoint("TOP", Dock.Canvas, "TOP", 0, -55)
     toolbar:SetMovable(true)
     toolbar:SetClampedToScreen(true)
@@ -3655,11 +3764,19 @@ local function BuildCombatPage(root, groups)
     toolbar:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
     toolbar:SetScript("OnHide", function(self) self:StopMovingOrSizing() end)
     Dock.Theme.PaintPanel(toolbar)
-    toolbar.title = Label(toolbar, "", 12, 13, 113, "GameFontNormal")
-    Label(toolbar, "Click for settings or drag to move. Changes save as you edit.", 12, 36, 468)
-    Label(toolbar, "Preview centre dock", 12, 60, 172)
+    toolbar.roles={}
+    for i,role in ipairs({"offense","healing"}) do
+        toolbar.roles[role]=layoutEditor.Tab(toolbar,floatingNames[role],12+(i-1)*112,7,108,function()
+            EditFloatingBar(role)
+        end)
+    end
+    toolbar.settings=UI.quiet(toolbar,"Hide settings",246,7,145,function()
+        layoutEditor.ToggleSettings()
+    end)
+    Label(toolbar, "Click for settings or drag to move. Changes save as you edit.", 12, 62, 468)
+    Label(toolbar, "Preview centre dock", 12, 87, 172)
     toolbar.rows = CreateFrame("DropdownButton", nil, toolbar, "WowStyle1DropdownTemplate")
-    Place(toolbar.rows, toolbar, 186, 56, 294, 22)
+    Place(toolbar.rows, toolbar, 186, 85, 294, 22)
     toolbar.rows:SetupMenu(function(_, menu)
         local names = {current="Current", top="One row", both="Two rows", none="Tucked"}
         for _, mode in ipairs({"current","top","both","none"}) do
@@ -3667,20 +3784,19 @@ local function BuildCombatPage(root, groups)
                 function(v) Dock:SetDockPreview(v ~= "current" and v or nil) end, mode)
         end
     end)
-    UI.primary(toolbar, "Done", 405, 8, 76, function()
-        Options.SetLayoutPreview(nil)
-        Options:Refresh(settings)
-    end)
-    layoutEditor.dragWhole = UI.grip(toolbar, "Drag whole layout", 130, 8, 130, function() end)
+    UI.primary(toolbar,"Done",405,7,76,layoutEditor.Done)
+    layoutEditor.dragWhole = UI.grip(toolbar, "Drag whole layout", 12, 35, 195, function() end)
+    Label(toolbar,"Layout scale",233,37,118)
     layoutEditor.dragWhole:RegisterForDrag("LeftButton")
     layoutEditor.dragWhole:SetScript("OnDragStart", function(self) Dock.SituationalFrames:StartLayoutDrag(self, true) end)
     layoutEditor.dragWhole:SetScript("OnDragStop", function() Dock.SituationalFrames:FinishLayoutDrag() end)
     for index, view in ipairs({ "bar", "units", "loot" }) do
-        layoutEditor.detailTabs[view] = layoutEditor.Tab(floatingEditor,
-            view == "bar" and "Action bar" or view == "units" and "Unit frames" or "Loot rolls", 14 + (index - 1) * 137, 1, 134, function()
+        layoutEditor.detailTabs[view] = layoutEditor.Tab(header,
+            view == "bar" and "Action bar" or view == "units" and "Unit frames" or "Loot rolls", 14 + (index - 1) * 137, 68, 134, function()
                 if Options.framePreview and layoutEditor.view~=view then Options.StopFramePreview() end
                 CloseOpacityRules()
                 layoutEditor.view = view
+                pages.combat.scroll:SetVerticalScroll(0)
                 Options:Refresh(settings)
             end)
         layoutEditor.detailTabs[view]:SetHeight(26)
@@ -3691,7 +3807,7 @@ local function BuildCombatPage(root, groups)
         Dock:SetSituationalGroup(editedBar, "scale", math.floor(factor * 100 + 0.5) + step)
     end
     layoutEditor.scale = UI.Counter(position, 322, 3, 100, AdjustLayoutSize)
-    toolbar.scale = UI.Counter(toolbar, 274, 8, 115, AdjustLayoutSize)
+    toolbar.scale = UI.Counter(toolbar, 355, 34, 125, AdjustLayoutSize)
     for _, role in ipairs({ "offense", "healing" }) do Options.BuildSituationalFrameSection(floatingEditor, role) end
     local bar = CreateFrame("Frame", nil, floatingEditor)
     layoutEditor.bar = bar
@@ -4141,7 +4257,6 @@ function layoutEditor.CloseInspector()
         content:SetPoint("TOPLEFT", layoutEditor.setup, "TOPLEFT", 0, 0)
         content:SetPoint("BOTTOMRIGHT", layoutEditor.setup, "BOTTOMRIGHT")
         layoutEditor.view = side.previousView
-        combatGrid.editToggle:Show()
     else
         content:SetParent(pages.timers.frame)
         Place(content, pages.timers.frame, 0, 46, panelWidth, pages.timers.height - 46)
@@ -4153,7 +4268,8 @@ function layoutEditor.FitInspector()
     if not side or not side.content then return end
     local height = side.content == floatingEditor and layoutEditor.componentHeight + ruleEditor.height - layoutEditor.inspectorCrop
         or pages.timers.height - 46
-    local visible = math.min(height, Dock.Canvas:GetHeight() - 110, 600)
+    local bottomMargin=side.belowToolbar and (side.belowToolbar+58) or 110
+    local visible = math.max(1,math.min(height, Dock.Canvas:GetHeight() - bottomMargin, 600))
     side:SetSize(panelWidth + scrollGutter, visible + 48)
     side.scroll:SetSize(panelWidth, visible)
     side.body:SetHeight(height)
@@ -4163,7 +4279,8 @@ end
 function layoutEditor.NewInspector()
     local side = CreateFrame("Frame", nil, Dock.Canvas)
     side:Hide()
-    side:SetFrameStrata("DIALOG")
+    -- Keep Done and the role/settings switches reachable even after either panel is dragged.
+    side:SetFrameStrata("HIGH")
     side:SetClampedToScreen(true)
     side:SetMovable(true)
     side:EnableMouse(true)
@@ -4173,10 +4290,7 @@ function layoutEditor.NewInspector()
     side:SetScript("OnHide", function(self) self:StopMovingOrSizing() end)
     Dock.Theme.PaintPanel(side)
     side.title = Label(side, "", 14, 9, 290, "GameFontNormal")
-    UI.quiet(side, "Close panel", panelWidth - 86, 8, 102, function()
-        layoutEditor.CloseInspector()
-        Options:Refresh(settings)
-    end)
+    UI.quiet(side,"Hide settings",panelWidth-113,8,130,layoutEditor.ToggleSettings)
     Divider(side, 35)
     side.scroll, side.body = CreatePageScroll(side)
     return side
@@ -4193,34 +4307,68 @@ function Options:BindLayoutClick(frame, view, key)
         if button ~= "LeftButton" or not pressed or pressed ~= self.layoutPreview then return end
         pressed = nil
         if not Dock:CanEditFloatingOpacity() then return end
-        layoutEditor.CloseInspector()
-        local side = layoutEditor.side or layoutEditor.NewInspector()
-        layoutEditor.side = side
-        local timer = view == "timer"
-        local content = timer and layoutEditor.timers or floatingEditor
-        side.previousView, side.content = layoutEditor.view, content
-        if timer then
-            layoutEditor.SelectTimer(key)
-            side.title:SetText("Cooldowns & timers")
-        else
-            layoutEditor.view = view
-            if view == "units" then layoutEditor.sections[editedBar].selectFrame(key) end
-            side.title:SetText(view == "units" and "Unit frames" or view == "loot" and "Loot rolls" or "Action bar")
-            combatGrid.editToggle:Hide()
-        end
-        content:ClearAllPoints()
-        content:SetParent(side.body)
-        content:SetPoint("TOPLEFT", side.body, "TOPLEFT", 0, timer and 0 or layoutEditor.inspectorCrop)
-        content:SetPoint("BOTTOMRIGHT", side.body, "BOTTOMRIGHT")
-        local x = frame:GetCenter()
-        local edge = x and x * frame:GetEffectiveScale() < Dock.Canvas:GetWidth() * Dock.Canvas:GetEffectiveScale() / 2
-            and "RIGHT" or "LEFT"
-        side:ClearAllPoints()
-        side:SetPoint(edge, Dock.Canvas, edge, edge == "LEFT" and 12 or -12, 0)
-        self:Refresh(settings)
-        side.scroll:SetVerticalScroll(0)
-        side:Show()
+        layoutEditor.OpenInspector(view,key,frame)
     end)
+end
+
+function layoutEditor.ToggleSettings()
+    local side=layoutEditor.side
+    if not Options.layoutPreview or not side or not side.content then return end
+    side:SetShown(not side:IsShown())
+    layoutEditor.toolbar.settings:SetText(side:IsShown() and "Hide settings" or "Show settings")
+end
+
+function layoutEditor.OpenInspector(view,key,frame)
+    local session=layoutEditor.session
+    if not session or not Dock:CanEditFloatingOpacity() then return end
+    local side=layoutEditor.side or layoutEditor.NewInspector()
+    layoutEditor.side=side
+    if side.content then
+        session.offsets[session.viewing]=side.scroll:GetVerticalScroll()
+        layoutEditor.CloseInspector()
+    end
+    local timer=view=="timer"
+    local content=timer and layoutEditor.timers or floatingEditor
+    session.viewing,session.key=view,key
+    side.previousView,side.content=layoutEditor.view,content
+    if timer then
+        layoutEditor.SelectTimer(key)
+        side.title:SetText("Cooldowns & timers")
+    else
+        layoutEditor.view=view
+        if view=="units" and key then layoutEditor.sections[editedBar].selectFrame(key) end
+        side.title:SetText(view=="units" and "Unit frames" or view=="loot" and "Loot rolls" or "Action bar")
+    end
+    Dock.TimerVisibility:SetSelectedPreview(timer and key or nil)
+    content:ClearAllPoints()
+    content:SetParent(side.body)
+    content:SetPoint("TOPLEFT",side.body,"TOPLEFT",0,timer and 0 or layoutEditor.inspectorCrop)
+    content:SetPoint("BOTTOMRIGHT",side.body,"BOTTOMRIGHT")
+    if not side.placed then
+        local x=frame and frame:GetCenter()
+        local edge=x and x*frame:GetEffectiveScale()<Dock.Canvas:GetWidth()*Dock.Canvas:GetEffectiveScale()/2
+            and "RIGHT" or "LEFT"
+        local canvas=Dock.Canvas
+        local toolbar=layoutEditor.toolbar
+        if canvas:GetWidth()<toolbar:GetWidth()+2*(panelWidth+scrollGutter+20) then
+            -- On narrow screens start below, not on top of, the editor controls.
+            local bottom=toolbar:GetBottom()
+            local top=canvas:GetTop()
+            local offset=top and bottom and top-bottom+8 or 55+toolbar:GetHeight()+8
+            if offset<8 or offset>canvas:GetHeight()*.55 then offset=55+toolbar:GetHeight()+8 end
+            side.belowToolbar=offset
+            local corner="TOP"..edge
+            side:SetPoint(corner,canvas,corner,edge=="LEFT" and 12 or -12,-offset)
+        else
+            side:SetPoint(edge,canvas,edge,edge=="LEFT" and 12 or -12,0)
+        end
+        side.placed=true
+    end
+    layoutEditor.toolbar.settings:SetText("Hide settings")
+    Options:Refresh(settings)
+    side:Show()
+    side.scroll:UpdateScrollChildRect()
+    side.scroll:SetVerticalScroll(math.min(session.offsets[view] or 0,side.scroll:GetVerticalScrollRange()))
 end
 
 local function Build()
@@ -4281,11 +4429,21 @@ local function Build()
             local scroll, frame
             if key ~= "units" then
                 scroll, frame = CreatePageScroll()
-                Label(frame, title, 14, 7, panelWidth - 28, "GameFontNormalLarge")
+                if key~="combat" then Label(frame, title, 14, 7, key=="timers" and 260 or panelWidth-28, "GameFontNormalLarge") end
                 -- Chat's first section already draws the line under its page title.
-                if key ~= "chat" then Divider(frame, 34) end
+                if key ~= "chat" and key~="combat" then Divider(frame, 34) end
             end
             local sectionPage = { scroll = scroll, frame = frame, marker = marker, tab = tab }
+            if key=="combat" then
+                sectionPage.headerHeight=131
+                local header=CreateFrame("Frame",nil,panel)
+                sectionPage.header=header
+                Place(header,panel,sidebarWidth,pageOffset,panelWidth,sectionPage.headerHeight)
+                Label(header,title,14,7,236,"GameFontNormalLarge")
+                Divider(header,130)
+                scroll:ClearAllPoints()
+                scroll:SetPoint("TOPLEFT",header,"BOTTOMLEFT")
+            end
             pages[key] = sectionPage
             if key == "chat" or key == "tracker" or key == "minimap" or key == "meter" or key == "tooltips" then
                 local body = CreateFrame("Frame", nil, frame)
@@ -4426,7 +4584,7 @@ local function RefreshFloatingPage()
         layoutEditor.crossRouteHint:SetShown(not not cross)
         layoutEditor.crossRouteHint:SetText(cross and "Cross-routing only changes bars. Linked Enemy/Friendly frames still follow Offensive/Support." or "")
     end
-    local setupY = 108 + (layoutEditor.position:IsShown() and layoutEditor.position:GetHeight() or 0)
+    local setupY = -layoutEditor.inspectorCrop + (layoutEditor.position:IsShown() and layoutEditor.position:GetHeight() or 0)
     if setupY~=floatingEditorOffset then
         layoutEditor.setup:ClearAllPoints()
         layoutEditor.setup:SetPoint("TOPLEFT",layoutEditor.roleHeader,"TOPLEFT",0,-setupY)
@@ -4434,15 +4592,23 @@ local function RefreshFloatingPage()
         floatingEditorOffset=setupY
     end
     local editing = Options.layoutPreview
+    local units=layoutEditor.view=="units"
+    layoutEditor.live:SetShown(units)
+    layoutEditor.liveLabel:SetShown(units)
+    layoutEditor.live:SetEnabled(Dock:CanEditFloatingOpacity())
+    Dock.Theme.SetSwitch(layoutEditor.live,Options.framePreviewPair==layoutEditor.sections[editedBar])
     combatGrid.editToggle.selection:SetShown(not not editing)
     local hasPreview = editing or layoutEditor.CanPreview(editedBar)
-    combatGrid.editToggle:SetText(hasPreview and "Preview & arrange" or "Nothing to arrange")
+    combatGrid.editToggle:SetText(hasPreview and "Edit layout" or "Nothing to arrange")
     combatGrid.editToggle:SetEnabled(not not hasPreview and Dock:CanEditFloatingOpacity())
     local barView = layoutEditor.view == "bar"
     layoutEditor.loot:SetShown(layoutEditor.view == "loot")
     if layoutEditor.view == "loot" then layoutEditor.RefreshLoot() end
     Dock.LootRolls:RefreshPreview()
     for role, tab in pairs(layoutEditor.tabs) do
+        local editTab=layoutEditor.toolbar.roles[role]
+        editTab.indicator:SetShown(role==editedBar)
+        editTab:SetEnabled(not editing or role==editedBar or layoutEditor.CanPreview(role))
         tab.indicator:SetShown(role == editedBar)
         tab.selection:SetShown(role == editedBar)
     end
@@ -4678,6 +4844,12 @@ function Options:Refresh(currentSettings, rect, layout)
     RefreshCombatGrid()
     layoutEditor.FitInspector()
     UpdatePanelSize()
+    if layoutEditor.returnScroll then
+        local scroll=pages[activePage].scroll
+        scroll:UpdateScrollChildRect()
+        scroll:SetVerticalScroll(math.min(layoutEditor.returnScroll,scroll:GetVerticalScrollRange()))
+        layoutEditor.returnScroll=nil
+    end
 end
 
 function Options:EditMeter()
@@ -4693,8 +4865,7 @@ function Options:Toggle(rect, currentSettings)
     if not panel then Build() end
     Dock.MeterSizing:Discard()
     if self.layoutPreview then
-        Options.SetLayoutPreview(nil)
-        self:Refresh(settings)
+        layoutEditor.Done()
     elseif panel:IsShown() then
         self:Close()
     else
@@ -4707,6 +4878,7 @@ end
 function Options:Close()
     Dock.MeterSizing:Discard()
     if self.layoutPreview then Options.SetLayoutPreview(nil) end
+    layoutEditor.returnScroll=nil
     if panel then
         CloseOpacityRules()
         Dock.MinimapLayout:SetMoving(false)

@@ -59,6 +59,134 @@ local function ShowIconButton(button, rect)
     button:Show()
 end
 
+-- The switch follows the utility strip but never changes the advanced-log CVar.
+local function CreateLogArt(button)
+    local quill=button:CreateTexture(nil,"ARTWORK")
+    quill:SetAllPoints()
+    quill:SetTexture("Interface\\Icons\\INV_Inscription_Tradeskill01")
+    quill:SetTexCoord(.09,.91,.09,.91)
+    local mask=button:CreateMaskTexture()
+    mask:SetAtlas("CircleMask")
+    mask:SetAllPoints(quill)
+    quill:AddMaskTexture(mask)
+    local dot=button:CreateTexture(nil,"OVERLAY")
+    dot:SetColorTexture(1,.08,.04,1)
+    dot:SetPoint("BOTTOMRIGHT",button,"BOTTOMRIGHT",0,0)
+    local seal=button:CreateMaskTexture()
+    seal:SetAtlas("CircleMask")
+    seal:SetAllPoints(dot)
+    dot:AddMaskTexture(seal)
+    button.quill,button.dot=quill,dot
+end
+
+local function PlaceLogIcon(icon,anchor,rect,health)
+    local gap=health.x-rect.x-rect.width
+    local size=math.max(1,math.min(rect.height*.66,gap*.78))
+    icon:SetSize(size,size)
+    icon.dot:SetSize(size*.33,size*.33)
+    icon:ClearAllPoints()
+    icon:SetPoint("CENTER",anchor,"RIGHT",gap/2,-rect.height/12)
+end
+
+local function NewLogToggle(parent)
+    local button=CreateFrame("Button",nil,parent)
+    button:Hide()
+    CreateLogArt(button)
+    local function Enabled()
+        local read=C_CVar and C_CVar.GetCVarBool or GetCVarBool
+        if type(read)~="function" then return false end
+        local ok,value=pcall(read,"advancedCombatLogging")
+        return ok and not isSecret(value) and value==true
+    end
+
+    local active,writing,pending
+    local function Draw(icon)
+        icon.quill:SetDesaturated(not active)
+        icon.quill:SetAlpha(active and 1 or .68)
+        icon.dot:SetShown(active==true)
+        icon:Show()
+    end
+    local function Clear()
+        active=nil
+        button:Hide()
+        if button.ghost then button.ghost:Hide() end
+    end
+    local function Displayed()
+        return parent:IsVisible() or (button.ghost and button.ghost:GetParent():IsVisible())
+    end
+    button.SyncGhost=function()
+        if Enabled() then Draw(button.ghost) else button.ghost:Hide() end
+    end
+    local function Paint(state)
+        active=nil
+        if not isSecret(state) and type(state)=="boolean" then active=state end
+        button.controlLabel=active==nil and "Combat logging: Status unavailable"
+            or active and "Combat logging: On" or "Combat logging: Off"
+        Draw(button)
+        if button.ghost then Draw(button.ghost) end
+        if GameTooltip:IsOwned(button) then ShowControlTooltip(button) end
+    end
+    local function Read()
+        if type(LoggingCombat)~="function" then Paint(nil) return end
+        local ok,state=pcall(LoggingCombat)
+        if ok then Paint(state) else Paint(nil) end
+    end
+    local function Later(seconds,retry)
+        if pending or not C_Timer or not C_Timer.After then return end
+        pending=true
+        C_Timer.After(seconds,function()
+            pending=nil
+            if not Enabled() then Clear() return end
+            if not Displayed() or active~=nil then return end
+            Read()
+            if retry and active==nil and type(LoggingCombat)=="function" then Later(11,false) end
+        end)
+    end
+    local function Refresh(force)
+        if not Enabled() then Clear() return end
+        if force then active=nil end
+        if active~=nil then return end
+        Paint(nil)
+        if Displayed() and not pending then
+            Read()
+            if active==nil and type(LoggingCombat)=="function" then Later(11,false) end
+        end
+    end
+    button:SetScript("OnEnter",ShowControlTooltip)
+    button:SetScript("OnLeave",HideControlTooltip)
+    button:SetScript("OnHide",HideControlTooltip)
+    button:SetScript("OnClick",function()
+        if not Enabled() then Refresh() return end
+        if not button:IsVisible() then return end
+        local opacity=button:GetEffectiveAlpha()
+        if isSecret(opacity) or type(opacity)~="number" or opacity<=0 then return end
+        if active==nil then Refresh() return end
+        writing=true
+        local ok,state=pcall(LoggingCombat,not active)
+        writing=false
+        if ok then Paint(state) else Paint(nil) end
+        if active==nil then Later(11,false) end
+    end)
+    button:RegisterEvent("PLAYER_ENTERING_WORLD")
+    button:RegisterEvent("CVAR_UPDATE")
+    button:SetScript("OnEvent",function(_,event,name)
+        if event=="PLAYER_ENTERING_WORLD" then Refresh(true)
+        elseif not isSecret(name) and type(name)=="string" and name:lower()=="advancedcombatlogging" then Refresh() end
+    end)
+    if type(LoggingCombat)=="function" and type(hooksecurefunc)=="function" then
+        hooksecurefunc("LoggingCombat",function(value)
+            -- /combatlog reads, then writes. Do not query inside that call or
+            -- infer success from the requested state; rate limits can reject it.
+            if not writing and not isSecret(value) and type(value)=="boolean" then
+                active=nil
+                if Enabled() and Displayed() then Paint(nil) Later(.25,true) end
+            end
+        end)
+    end
+    parent:HookScript("OnShow",function() Refresh() end)
+    return button
+end
+
 local function Build()
     drawer = CreateFrame("Frame", nil, Dock.Canvas)
     drawer:SetFrameStrata("HIGH")
@@ -80,6 +208,7 @@ local function Build()
         end
     end)
     optionsButton = NewIconButton("ForeverDockOptionsShortcut", Dock.Theme.OptionsIcon, "Options")
+    optionsButton.logToggle=NewLogToggle(optionsButton)
     optionsButton:SetScript("OnClick", function()
         if not optionsButton:IsVisible() then return end
         Controls:CloseMenu()
@@ -230,6 +359,8 @@ function Controls:Apply(layout, settings)
     if InCombatLockdown() then return end
     if not drawer then Build() end
     optionsRect, optionsSettings = layout.options, settings
+    local log=optionsButton.logToggle
+    PlaceLogIcon(log,optionsButton,optionsRect,layout.health)
     ShowIconButton(optionsButton, optionsRect)
     local native = MicroMenu
     if native and native.OverrideMicroMenuPosition and native.ResetMicroMenuPosition
@@ -266,7 +397,7 @@ function Controls:Apply(layout, settings)
     RefreshWarhorseSpell(warhorseButton)
     PlaceFlightStop()
 
-    Dock.Appearance:SetGroup("utilities", { layout.menu, layout.options, layout.bags, layout.warhorse },
+    Dock.Appearance:SetGroup("utilities", { layout.menu, layout.options, layout.bags, layout.warhorse, log },
         { menuButton, optionsButton, bagsButton, warhorseButton }, function() return drawer:IsShown() end)
 end
 
@@ -293,6 +424,16 @@ function Controls:PaintEditModePreview(parent, layout)
         tab.controlIcon:SetTexture(source.controlIcon:GetTexture())
         tab.controlIcon:SetVertexColor(source.controlIcon:GetVertexColor())
         PlaceIconButton(tab, layout[key])
+        if source==optionsButton then
+            local log=source.logToggle
+            if not log.ghost then
+                log.ghost=CreateFrame("Frame",nil,tab)
+                log.ghost:EnableMouse(false)
+                CreateLogArt(log.ghost)
+            end
+            PlaceLogIcon(log.ghost,tab,layout.options,layout.health)
+            log.SyncGhost()
+        end
     end
 end
 
