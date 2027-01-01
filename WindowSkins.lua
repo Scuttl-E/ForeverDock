@@ -112,6 +112,17 @@ function Skins:RefreshMeterDisplay()
     end
 end
 
+-- The live meter's gear uses exactly the same preference as the Options page.
+-- Never invoke native session window setup/show/reset from addon Lua.
+function Skins:SetNativeMeterMode(current)
+    if not active or not profile or not current or profile.meterDisplay ~= current or not current.enabled
+        or InCombatLockdown() or not Dock:CanEditFloatingOpacity() or Dock.MeterSizing:IsEditing() then return false end
+    current.enabled = false
+    self:RefreshMeterDisplay()
+    if Dock.Options and Dock.Options.RefreshMeterPage then Dock.Options.RefreshMeterPage() end
+    return true
+end
+
 function Skins:Refresh()
     Dock.Chat:RefreshWindowSkin()
     Dock.Tooltip:RefreshWindowSkin()

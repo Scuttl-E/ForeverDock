@@ -10,6 +10,15 @@ local manaColor = { r = 0.23, g = 0.43, b = 0.86 }
 -- MeterChannel and MeterMask share a 256-by-16 design with a two-unit inset.
 local meterInsetX, meterInsetY = 2 / 256, 2 / 16
 local experienceTooltip
+local textFormats = {legacy=true, none=true, current=true, percent=true, both=true, combined=true}
+
+-- Old profiles have no field. Keep their exact name-at-rest/value-on-hover
+-- display without writing new defaults or modifying a saved profile.
+function Player:TextFormat(settings, field)
+    if field ~= "dockHealthText" and field ~= "dockResourceText" then return "legacy" end
+    local mode = settings and settings[field]
+    return type(mode) == "string" and textFormats[mode] and mode or "legacy"
+end
 
 local function ReadableNumber(value)
     return not isSecret(value) and type(value) == "number"
@@ -70,7 +79,94 @@ local function NewMeter(r, g, b, experience, parent)
     return frame
 end
 
+-- WoW's percentage queries can return opaque numbers. Their only consumer
+-- below is the native FontString formatter. Public fallback arithmetic is
+-- allowed only when both plain values are readable and the maximum is valid.
+local function Numeric(value)
+    return isSecret(value) or type(value) == "number"
+end
+
+local function HasMaximum(maximum)
+    return isSecret(maximum) or (ReadableNumber(maximum) and maximum > 0)
+end
+
+local function ReadPercent(frame,current,maximum,isPower,powerType)
+    if (frame.textFormat ~= "percent" and frame.textFormat ~= "combined") or not HasMaximum(maximum) then return end
+    local curve = CurveConstants and CurveConstants.ScaleTo100
+    local query = isPower and UnitPowerPercent or (not isPower and UnitHealthPercent)
+    if query and curve then
+        local ok, value
+        if isPower then
+            -- A nil power type asks for the active resource, the same one
+            -- supplied by UnitPower/UnitPowerMax. Do not pass a secret ID.
+            local kind = ReadableNumber(powerType) and powerType or nil
+            ok, value = pcall(query,unit,kind,false,curve)
+        else
+            ok, value = pcall(query,unit,false,curve)
+        end
+        if ok and Numeric(value) then return value end
+    end
+    if ReadableNumber(current) and ReadableNumber(maximum) and maximum > 0 then
+        return 100 * current / maximum
+    end
+end
+
+local function PaintExplicitMeterLabel(frame)
+    local text, mode = frame.label, frame.textFormat
+    local current, maximum, percent = frame.currentValue, frame.maximumValue, frame.percentValue
+    if mode == "none" or not HasMaximum(maximum) then text:SetText(""); return end
+    -- Guard all formatting, including native restricted-value formatting.
+    -- A missing/unavailable value must clear old digits, not leave a stale
+    -- readout or cause the meter's health/power update to fail.
+    local currentOK, percentOK = Numeric(current), Numeric(percent)
+    local group = BreakUpLargeNumbers or tostring
+    local function Current()
+        if not currentOK then return false end
+        if isSecret(current) then text:SetFormattedText("%d",current)
+        else text:SetText(group(current)) end
+        return true
+    end
+    local ok, painted = pcall(function()
+        if mode == "current" then
+            return Current()
+        elseif mode == "both" and currentOK and Numeric(maximum) then
+            if isSecret(current) or isSecret(maximum) then
+                text:SetFormattedText("%d / %d",current,maximum)
+            else
+                text:SetFormattedText("%s / %s",group(current),group(maximum))
+            end
+            return true
+        elseif mode == "percent" and percentOK then
+            text:SetFormattedText("%.0f%%",percent)
+            return true
+        elseif mode == "combined" then
+            if currentOK and percentOK then
+                if isSecret(current) then
+                    text:SetFormattedText("%d (%.1f%%)",current,percent)
+                else
+                    text:SetFormattedText("%s (%.1f%%)",group(current),percent)
+                end
+                return true
+            elseif currentOK then
+                return Current()
+            elseif percentOK then
+                text:SetFormattedText("%.0f%%",percent)
+                return true
+            end
+        end
+        return false
+    end)
+    -- Keep a trustworthy current reading when only percentage formatting is
+    -- inaccessible; otherwise clear the readout. Never guess a percentage.
+    if not ok and mode == "combined" then ok, painted = pcall(Current) end
+    if not ok or not painted then text:SetText("") end
+end
+
 local function PaintMeterLabel(frame)
+    if frame.textFormat and frame.textFormat ~= "legacy" then
+        PaintExplicitMeterLabel(frame)
+        return
+    end
     local current, maximum = frame.currentValue, frame.maximumValue
     if frame.showValues and type(current) == "number" and type(maximum) == "number"
         and (isSecret(maximum) or maximum > 0) then
@@ -90,12 +186,12 @@ end
 
 local function ShowMeterValues(frame)
     frame.showValues = true
-    PaintMeterLabel(frame)
+    if not frame.textFormat or frame.textFormat == "legacy" then PaintMeterLabel(frame) end
 end
 
 local function HideMeterValues(frame)
     frame.showValues = nil
-    PaintMeterLabel(frame)
+    if not frame.textFormat or frame.textFormat == "legacy" then PaintMeterLabel(frame) end
 end
 
 local function PaintExperienceTooltip(frame)
@@ -185,10 +281,10 @@ local function CreateExperienceTooltip(xp)
     SetMeterHover(xp, ShowExperienceTooltip, HideExperienceTooltip)
 end
 
-local function UpdateMeter(frame, label, current, maximum)
-    frame.valueLabel, frame.currentValue, frame.maximumValue = label, current, maximum
+local function UpdateMeter(frame, label, current, maximum, percent)
+    frame.valueLabel, frame.currentValue, frame.maximumValue, frame.percentValue = label, current, maximum, percent
     PaintMeterLabel(frame)
-    if experienceTooltip.owner == frame then PaintExperienceTooltip(frame) end
+    if experienceTooltip and experienceTooltip.owner == frame then PaintExperienceTooltip(frame) end
 
     if not isSecret(maximum) and (type(maximum) ~= "number" or maximum <= 0) then
         frame.meter:SetMinMaxValues(0, 1)
@@ -204,22 +300,17 @@ local function UpdateMeter(frame, label, current, maximum)
 end
 
 function Player:UpdateHealth()
-    local label = HEALTH or "Health"
-    local calculator = self.healCalculator
-    if not calculator then
-        UpdateMeter(self.health, label, UnitHealth(unit), UnitHealthMax(unit))
-        return
-    end
-
-    UnitGetDetailedHealPrediction(unit, nil, calculator)
-    local maximum = calculator:GetMaximumHealth()
-    local prediction = self.health.prediction
-    if UpdateMeter(self.health, label, calculator:GetCurrentHealth(), maximum) then
-        local incoming = calculator:GetIncomingHeals()
-        prediction:SetMinMaxValues(0, maximum)
-        prediction:SetValue(incoming)
-    else
-        prediction:SetValue(0)
+    local current, maximum = UnitHealth(unit), UnitHealthMax(unit)
+    local percent = ReadPercent(self.health,current,maximum,false)
+    local valid = UpdateMeter(self.health, HEALTH or "Health", current, maximum, percent)
+    local feedback = Dock.HealthFeedback
+    local previouslyReady = self.healthFeedbackReady
+    self.healthFeedbackReady = valid == true and feedback ~= nil and feedback:Update(self.health, unit) == true
+    if not self.healthFeedbackReady and feedback then feedback:Clear(self.health) end
+    -- The native player frame must remain available if we cannot render
+    -- its essential health information. Request a safe restoration once.
+    if previouslyReady ~= nil and previouslyReady ~= self.healthFeedbackReady and Dock.RequestNativeParityRefresh then
+        Dock:RequestNativeParityRefresh()
     end
 end
 
@@ -254,8 +345,9 @@ function Player:UpdatePower(predictedCost)
     else
         self.mana.meter:SetStatusBarColor(0.15, 0.40, 0.67)
     end
-    local maximum = UnitPowerMax(unit)
-    local hasMaximum = UpdateMeter(self.mana, label, UnitPower(unit), maximum)
+    local maximum, current = UnitPowerMax(unit), UnitPower(unit)
+    local percent = ReadPercent(self.mana,current,maximum,true,powerType)
+    local hasMaximum = UpdateMeter(self.mana, label, current, maximum, percent)
     local prediction = self.mana.prediction
     if prediction then
         if hasMaximum then
@@ -423,6 +515,8 @@ local unitEvents = {
     UNIT_HEALTH = Player.UpdateHealth,
     UNIT_MAXHEALTH = Player.UpdateHealth,
     UNIT_HEAL_PREDICTION = Player.UpdateHealth,
+    UNIT_ABSORB_AMOUNT_CHANGED = Player.UpdateHealth,
+    UNIT_MAX_HEALTH_MODIFIERS_CHANGED = Player.UpdateHealth,
     UNIT_HEAL_ABSORB_AMOUNT_CHANGED = Player.UpdateHealth,
     UNIT_POWER_UPDATE = Player.UpdatePower,
     UNIT_MAXPOWER = Player.UpdatePower,
@@ -445,6 +539,11 @@ end
 
 local otherEvents = {
     PLAYER_ENTERING_WORLD = RefreshAll,
+    CVAR_UPDATE = function(self, name)
+        if not isSecret(name) and type(name) == "string" and name:lower() == "showtempmaxhealthloss" then
+            self:UpdateHealth()
+        end
+    end,
     PLAYER_XP_UPDATE = Player.UpdateXP,
     PLAYER_UPDATE_RESTING = Player.UpdateResting,
     PLAYER_LEVEL_UP = function(self)
@@ -561,30 +660,6 @@ function Player:Create()
     CreateExperienceTooltip(self.xp)
     CreateManaPrediction(self)
 
-    if CreateUnitHealPredictionCalculator and UnitGetDetailedHealPrediction
-        and Enum and Enum.UnitIncomingHealClampMode then
-        local calculator = CreateUnitHealPredictionCalculator()
-        calculator:SetIncomingHealClampMode(Enum.UnitIncomingHealClampMode.MissingHealth)
-        calculator:SetIncomingHealOverflowPercent(1)
-        if Enum.UnitHealAbsorbMode then
-            calculator:SetHealAbsorbMode(Enum.UnitHealAbsorbMode.ReducedByIncomingHeals)
-        end
-        self.healCalculator = calculator
-
-        local health = self.health
-        local prediction = CreateFrame("StatusBar", nil, health)
-        -- Anchor to the fill edge so restricted health never needs Lua geometry.
-        prediction:SetPoint("LEFT", health.meter:GetStatusBarTexture(), "RIGHT")
-        prediction:SetStatusBarTexture(whiteTexture)
-        prediction:GetStatusBarTexture():AddMaskTexture(health.meterMask)
-        prediction:SetStatusBarColor(0.54, 0.78, 0.44)
-        prediction:SetMinMaxValues(0, 1)
-        prediction:SetValue(0)
-        prediction:EnableMouse(false)
-        health.meter:SetFrameLevel(prediction:GetFrameLevel() + 1)
-        health.prediction = prediction
-    end
-
     self.portrait = NewPortrait()
     self.portrait.resting = CreateRestingIndicator(self.portrait)
 
@@ -595,10 +670,11 @@ function Player:Create()
     for event in pairs(otherEvents) do
         events:RegisterEvent(event)
     end
-    events:SetScript("OnEvent", function(_, event)
+    events:SetScript("OnEvent", function(_, event, ...)
         if self.active then
             local update = unitEvents[event] or otherEvents[event]
-            update(self)
+            if event == "CVAR_UPDATE" then update(self, ...)
+            else update(self) end
         end
     end)
 end
@@ -683,11 +759,17 @@ function Player:PaintEditModePreview(parent, layout)
         frame:SetShown(source:IsVisible())
     end
     for _, name in ipairs({ "health", "mana" }) do
+        preview[name].textFormat = self[name].textFormat or "legacy"
         PlaceResourceMeter(preview[name], layout[name])
     end
     for _, name in ipairs({ "health", "xp" }) do
         local source = self[name]
-        UpdateMeter(preview[name], source.valueLabel, source.currentValue, source.maximumValue)
+        -- Keep the edit preview's value and percentage from the same sample.
+        UpdateMeter(preview[name], source.valueLabel, source.currentValue, source.maximumValue, source.percentValue)
+    end
+    if Dock.HealthFeedback and layout.health and Dock.HealthFeedback:Attach(preview.health,
+        preview.health.meter, preview.health.meterMask, false, false, true, { preview.health.label }) then
+        Dock.HealthFeedback:Update(preview.health, unit)
     end
     Player.UpdatePower(preview)
     preview.xp.label:SetShown(self.xp.label:IsShown())
@@ -697,10 +779,12 @@ function Player:PaintEditModePreview(parent, layout)
     Player.UpdateLevel(preview)
 end
 
-function Player:Apply(layout, immersive)
+function Player:Apply(layout, immersive, settings)
     if not self.health then
         self:Create()
     end
+    self.health.textFormat = self:TextFormat(settings,"dockHealthText")
+    self.mana.textFormat = self:TextFormat(settings,"dockResourceText")
 
     for _, name in ipairs(readouts) do
         local frame, rect = self[name], layout[name]
@@ -711,6 +795,11 @@ function Player:Apply(layout, immersive)
         else
             frame:Hide()
         end
+    end
+
+    if layout.health and Dock.HealthFeedback then
+        Dock.HealthFeedback:Attach(self.health, self.health.meter, self.health.meterMask,
+            false, false, true, { self.health.label })
     end
 
     local portrait = layout.portrait
@@ -750,6 +839,8 @@ function Player:Relinquish()
     self.active = false
     if not self.health then return end
     if self.mana.prediction then self.mana.prediction:SetValue(0) end
+    if Dock.HealthFeedback then Dock.HealthFeedback:Detach(self.health) end
+    self.healthFeedbackReady = false
     for _, name in ipairs(readouts) do
         self[name]:Hide()
     end

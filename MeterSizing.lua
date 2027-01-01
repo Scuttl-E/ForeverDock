@@ -4,7 +4,13 @@ Dock.MeterSizing = Meter
 
 local secret = issecretvalue or function() return false end
 local function readable(t)
-    return not secret(t) and type(t) == "table" and (not canaccesstable or canaccesstable(t))
+    return not secret(t) and type(t) == "table" and (not issecrettable or not issecrettable(t))
+        and (not canaccesstable or canaccesstable(t))
+end
+
+local function meterFont(text, size, face)
+    face = face or Dock.Fonts.Face("meter")
+    return Dock.Fonts.ApplyFont(text, face, size, Dock.Fonts.Flags("meter", nil, false, face), "meter")
 end
 
 local function font(parent)
@@ -18,7 +24,22 @@ local metrics = {
     {"DamageDone","Damage Done","Damage"}, {"HealingDone","Healing Done","Healing"},
     {"DamageTaken","Damage Taken","Taken"}, {"Interrupts","Interrupts","Kicks"},
     {"Dispels","Dispels","Dispels"},
+    {"Dps","DPS","DPS"}, {"Hps","HPS","HPS"},
+    {"AvoidableDamageTaken","Avoidable Damage Taken","Avd Taken"},
+    {"EnemyDamageTaken","Enemy Damage Taken","Enemy Taken"}, {"Deaths","Deaths","Deaths"},
 }
+-- Keep the existing profile keys and labels; mirror the native Camelot menu,
+-- not every enum Blizzard happens to define (e.g. Absorbs is not a menu item).
+local metricGroups = {
+    {"Damage", {1,6,3,8,9}},
+    {"Healing", {2,7}},
+    {"Actions", {4,5,10}},
+}
+local function isRateMetric(key) return key == "Dps" or key == "Hps" end
+local function isDeathMetric(key) return key == "Deaths" end
+local function isSupportedMetric(key)
+    return Enum and Enum.DamageMeterType and Enum.DamageMeterType[key] ~= nil
+end
 
 local function metricFor(p)
     for _, item in ipairs(metrics) do
@@ -52,7 +73,7 @@ local function measure(size)
         probe = font(Dock.Canvas)
         probe:Hide()
     end
-    probe:SetFont(face,size,Dock.Fonts.Flags("meter"))
+    meterFont(probe,size,face)
     local function width(text)
         probe:SetText(text)
         return math.ceil(probe:GetUnboundedStringWidth())
@@ -71,7 +92,9 @@ local function measure(size)
     end
     local result = {single=single+1, pair=pair+1, percent=percent+1, full=width("100%")+1,
         short=short+1, long=width(digit:rep(7))+1,
-        rate=math.max(width("("..digit:rep(4).."."..digit..")"),short+width("()"))+1}
+        rate=math.max(width("("..digit:rep(4).."."..digit..")"),short+width("()"))+1,
+        primaryRate=math.max(width(digit:rep(4).."."..digit),short)+1,
+        parens=width("()")+1, death=width(digit:rep(3).."m "..digit:rep(2).."s")+1}
     widths[size] = result
     return result
 end
@@ -81,7 +104,7 @@ local function placeName(bar,p,hasIcon)
     local left = 3 + (hasIcon and p.row or 0)
     bar.rank:ClearAllPoints()
     bar.rank:SetPoint("LEFT",bar,"LEFT",left,0)
-    if p.rank then left = left + bar.rankWidth + 2 end
+    if bar.rank:IsShown() then left = left + bar.rankWidth + 2 end
     bar.nameText:ClearAllPoints()
     bar.nameText:SetPoint("LEFT",bar,"LEFT",left,0)
     bar.nameText:SetWidth(math.max(1,bar.nameEnd-left)*p.nameWidth/100)
@@ -93,29 +116,35 @@ local function layoutRow(bar, p, i)
     bar:SetSize(p.width-6, p.row)
     local ranks = measure(Dock.Fonts.Size(p.names,"meter"))
     local rankWidth = bar:GetParent().twoDigits and ranks.pair or ranks.single
-    bar.rank:SetShown(p.rank)
-    bar.rank:SetFont(Dock.Fonts.Face("meter"),Dock.Fonts.Size(p.names,"meter"),Dock.Fonts.Flags("meter"))
+    local metric = metricFor(p)[1]
+    local death = isDeathMetric(metric)
+    bar.rank:SetShown(p.rank and not death)
+    meterFont(bar.rank,Dock.Fonts.Size(p.names,"meter"))
     bar.rank:SetJustifyH("LEFT")
     bar.rankWidth = rankWidth
     bar.rank:SetWidth(rankWidth)
-    local left = 3 + (p.rank and rankWidth+2 or 0) + (p.icons and p.row or 0)
+    local icons = p.icons and metric ~= "EnemyDamageTaken"
+    local left = 3 + (bar.rank:IsShown() and rankWidth+2 or 0) + (icons and p.row or 0)
     bar.icon:ClearAllPoints()
     bar.icon:SetPoint("LEFT",bar,"LEFT",3,0)
     bar.icon:SetSize(p.row-2,p.row-2)
 
-    local metric = metricFor(p)[1]
-    local rate = p.rate ~= false and (metric == "DamageDone" or metric == "HealingDone")
+    local primaryRate = isRateMetric(metric)
+    local rate = p.rate ~= false and (primaryRate or metric == "DamageDone" or metric == "HealingDone")
+    local percent = p.percent and not death
     local available = p.width - left - 9
     local gap = p.width < 220 and 2 or 3
     local rateGap = rate and 1 or gap
-    local spacing = gap + (rate and rateGap or 0) + (p.percent and gap or 0)
+    local spacing = gap + (rate and rateGap or 0) + (percent and gap or 0)
     local budget = math.max(1,available - math.min(available*.3,4*Dock.Fonts.Size(p.names,"meter")) - spacing)
     local size = math.floor(Dock.Fonts.Size(p.values,"meter")+.5)
     local widthsForSize, totalWidth, needed
     repeat
         widthsForSize = measure(size)
-        totalWidth = p.short and widthsForSize.short or widthsForSize.long
-        needed = totalWidth + (rate and widthsForSize.rate or 0) + (p.percent and widthsForSize.percent or 0)
+        local amountWidth = p.short and widthsForSize.short or widthsForSize.long
+        totalWidth = death and widthsForSize.death or (primaryRate and widthsForSize.primaryRate or amountWidth)
+        local secondaryWidth = primaryRate and (amountWidth+widthsForSize.parens) or widthsForSize.rate
+        needed = totalWidth + (rate and secondaryWidth or 0) + (percent and widthsForSize.percent or 0)
         if needed <= budget or size <= 8 then break end
         size = math.max(8,math.min(size-1,math.ceil(size*budget/needed)))
     until false
@@ -127,21 +156,22 @@ local function layoutRow(bar, p, i)
         text:ClearAllPoints()
         text:SetPoint("RIGHT",bar,"RIGHT",-right,0)
         text:SetJustifyH("RIGHT")
-        text:SetFont(Dock.Fonts.Face("meter"),size,Dock.Fonts.Flags("meter"))
+        meterFont(text,size)
         -- A label holding combat data can return a secret width even after SetWidth.
         local columnWidth = math.floor(width*scale)
         text:SetWidth(columnWidth)
         right = right + columnWidth + (padding or gap)
     end
-    column(bar.percentText,not not p.percent,widthsForSize.percent)
+    column(bar.percentText,not not percent,widthsForSize.percent)
     bar.percentSize, bar.fullPercent = size, false
     bar.fullSize = math.max(8,math.floor(size*widthsForSize.percent/widthsForSize.full))
     column(bar.valueText,true,totalWidth,rateGap)
-    column(bar.rateText,rate,widthsForSize.rate)
+    local amountWidth = p.short and widthsForSize.short or widthsForSize.long
+    column(bar.rateText,rate,primaryRate and (amountWidth+widthsForSize.parens) or widthsForSize.rate)
     Dock.Fonts.Multilingual(bar.nameText, Dock.Fonts.Face("meter"), Dock.Fonts.Size(p.names,"meter"))
     bar.nameText:SetJustifyH("LEFT")
     bar.nameEnd = p.width-6-right
-    placeName(bar,p,p.icons and bar.icon:IsShown() or false)
+    placeName(bar,p,icons and bar.icon:IsShown() or false)
 end
 
 local suffixes = {"","K","M","B","T"}
@@ -155,13 +185,66 @@ local function formatAmount(amount)
     return (amount >= 99.95 and "%.0f%s" or "%.1f%s"):format(amount,suffixes[i])
 end
 
+-- Do not inspect secret numeric fields to format or to decide on row size.
+local function setNumber(label, amount, short, rate, parenthetical)
+    local before, after = parenthetical and "(" or "", parenthetical and ")" or ""
+    if secret(amount) then
+        if short then
+            local ok, value = pcall(AbbreviateNumbers or AbbreviateLargeNumbers, amount)
+            if not ok and AbbreviateLargeNumbers then ok, value = pcall(AbbreviateLargeNumbers, amount) end
+            if ok then
+                if parenthetical then label:SetFormattedText("(%s)",value)
+                else label:SetText(value) end
+                return
+            end
+            label:SetText("-")
+            return
+        end
+        if not parenthetical and not rate then label:SetText(amount)
+        else label:SetFormattedText(before..(rate and "%.1f" or "%.0f")..after, amount) end
+        return
+    end
+    if type(amount) ~= "number" then label:SetText("-"); return end
+    local value
+    if rate then
+        value = amount >= 9999.95 and formatAmount(amount) or ("%.1f"):format(amount)
+    else
+        value = (short or amount >= 9999999.5) and formatAmount(amount) or ("%.0f"):format(amount)
+    end
+    label:SetText(before..value..after)
+end
+
+local nativeDeathTimeFormatter
+local function deathTime(value)
+    if secret(value) or type(value) ~= "number" or value < 0 or value ~= value or value == math.huge then return "" end
+    local seconds = math.floor(value)
+    if SecondsFormatterMixin and SecondsFormatter and CreateFromMixins then
+        -- Use the same native formatter/locale as the underlying death recap UI.
+        local ok, formatted = pcall(function()
+            if not nativeDeathTimeFormatter then
+                local formatter = CreateFromMixins(SecondsFormatterMixin)
+                formatter:Init(0, SecondsFormatter.Abbreviation.OneLetter, false, false)
+                formatter:SetDesiredUnitCount(2)
+                formatter:SetMinInterval(SecondsFormatter.Interval.Seconds)
+                nativeDeathTimeFormatter = formatter
+            end
+            return nativeDeathTimeFormatter:Format(seconds)
+        end)
+        if ok and not secret(formatted) and type(formatted) == "string" then return formatted end
+    end
+    return seconds >= 60 and ("%dm %02ds"):format(math.floor(seconds/60),seconds%60) or ("%ds"):format(seconds)
+end
+
 local function drawRow(bar, p, s, source, index)
+    local metric = metricFor(p)[1]
+    local death = isDeathMetric(metric)
+    local primaryRate = isRateMetric(metric)
     local class = source.classFilename
     if secret(class) or type(class) ~= "string" then class = nil end
     local color = p.classes and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
     if color then bar:SetStatusBarColor(color.r, color.g, color.b, p.bars/100)
     else bar:SetStatusBarColor(Dock.Theme.GetColor("highlight", .63, .33, .23, p.bars/100)) end
-    local coords = p.icons and CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[class]
+    local coords = metric ~= "EnemyDamageTaken" and p.icons and CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[class]
     local hasIcon = not not coords
     if bar.hasIcon ~= hasIcon then placeName(bar,p,hasIcon) end
     bar.icon:SetShown(hasIcon)
@@ -171,46 +254,35 @@ local function drawRow(bar, p, s, source, index)
     bar.source = not InCombatLockdown() and source or nil
     bar.rank:SetText(index)
     bar.nameText:SetText(source.name)
-    -- Restricted amounts go straight to display widgets. Never inspect specIconID.
     local amount, total = source.totalAmount, s.totalAmount
-    bar:SetMinMaxValues(0, s.maxAmount)
-    bar:SetValue(amount)
-    if bar.rateText:IsShown() then
-        local rate = source.amountPerSecond
-        if secret(rate) then
-            bar.rateText:SetFormattedText("(%.1f)",rate)
-        elseif type(rate) == "number" then
-            local value = rate >= 9999.95 and formatAmount(rate) or ("%.1f"):format(rate)
-            bar.rateText:SetText("("..value..")")
-        else
-            bar.rateText:SetText("—")
-        end
-    end
-    if secret(amount) and p.short then
-        -- WoW can abbreviate a restricted number. Its result may also be
-        -- restricted, so pass it directly to the label without inspecting it.
-        local abbreviate = AbbreviateNumbers or AbbreviateLargeNumbers
-        local ok, text = pcall(abbreviate, amount)
-        if not ok and AbbreviateLargeNumbers and abbreviate ~= AbbreviateLargeNumbers then
-            ok, text = pcall(AbbreviateLargeNumbers, amount)
-        end
-        if ok then bar.valueText:SetText(text) else bar.valueText:SetText("—") end
-    elseif secret(amount) or type(amount) ~= "number" then
-        bar.valueText:SetText(amount)
+    if death then
+        bar:SetMinMaxValues(0,1)
+        bar:SetValue(1)
+        bar.valueText:SetText(deathTime(source.deathTimeSeconds))
+        bar.percentText:SetText("")
     else
-        bar.valueText:SetText((p.short or amount >= 9999999.5) and formatAmount(amount) or ("%.0f"):format(amount))
-    end
-    if p.percent then
-        if not secret(amount) and type(amount) == "number" and not secret(total) and type(total) == "number" and total > 0 then
-            local percent = math.floor(100*amount/total+.5)
-            local full = percent >= 100
-            if full ~= bar.fullPercent then
-                bar.fullPercent = full
-                bar.percentText:SetFont(Dock.Fonts.Face("meter"),full and bar.fullSize or bar.percentSize,Dock.Fonts.Flags("meter"))
+        -- Native displays graph total amount even in DPS/HPS mode; the numeric
+        -- primary and secondary columns swap, using the requested native enum.
+        bar:SetMinMaxValues(0, s.maxAmount)
+        bar:SetValue(amount)
+        if bar.rateText:IsShown() then
+            if primaryRate then setNumber(bar.rateText,amount,p.short,false,true)
+            else setNumber(bar.rateText,source.amountPerSecond,false,true,true) end
+        end
+        if primaryRate then setNumber(bar.valueText,source.amountPerSecond,p.short,true,false)
+        else setNumber(bar.valueText,amount,p.short,false,false) end
+        if p.percent then
+            if not secret(amount) and type(amount) == "number" and not secret(total) and type(total) == "number" and total > 0 then
+                local percent = math.floor(100*amount/total+.5)
+                local full = percent >= 100
+                if full ~= bar.fullPercent then
+                    bar.fullPercent = full
+                    meterFont(bar.percentText,full and bar.fullSize or bar.percentSize)
+                end
+                bar.percentText:SetText(percent.."%")
+            else
+                bar.percentText:SetText("")
             end
-            bar.percentText:SetText(percent.."%")
-        else
-            bar.percentText:SetText("")
         end
     end
     bar:Show()
@@ -221,13 +293,13 @@ for i = 1, 24 do
     local amount = math.floor(1200000/i)
     sample.totalAmount = sample.totalAmount + amount
     sample.combatSources[i] = { name = i == 2 and "You" or "Longplayername-"..i,
-        totalAmount = amount, amountPerSecond = amount/120, isLocalPlayer = i == 2,
+        totalAmount = amount, amountPerSecond = amount/120, deathTimeSeconds = i*12, isLocalPlayer = i == 2,
         classFilename = ({"MAGE","PALADIN","ROGUE","WARRIOR"})[(i-1)%4+1] }
 end
 
 local function session(frame)
     local p = frame.config
-    local types, modes = Enum.DamageMeterType, Enum.DamageMeterSessionType
+    local types, modes = Enum and Enum.DamageMeterType, Enum and Enum.DamageMeterSessionType
     if not (C_DamageMeter and C_DamageMeter.GetCombatSessionFromType and types and modes) then return end
     local mode = modes[p.overall and "Overall" or "Current"]
     local metric = types[metricFor(p)[1]]
@@ -273,7 +345,7 @@ local function newDetails(f)
     panel.title:SetWidth(174)
     panel.title:SetJustifyH("LEFT")
     panel.page:SetPoint("TOPRIGHT",-34,-8)
-    panel.page:SetFont(Dock.Fonts.Face("meter"),10,Dock.Fonts.Flags("meter"))
+    meterFont(panel.page,10)
     local close = Dock.Theme.MenuButton(panel,"quiet","meter")
     close:SetPoint("TOPRIGHT",-5,-5)
     close:SetSize(22,20)
@@ -286,7 +358,7 @@ local function newDetails(f)
         name:SetPoint("TOPLEFT",9,-30-(i-1)*19)
         name:SetWidth(158)
         name:SetJustifyH("LEFT")
-        value:SetFont(Dock.Fonts.Face("meter"),12,Dock.Fonts.Flags("meter"))
+        meterFont(value,12)
         value:SetPoint("TOPRIGHT",-9,-30-(i-1)*19)
         panel.rows[i] = {name=name,value=value}
     end
@@ -303,11 +375,22 @@ end
 -- The displayed row owns its identity. Rankings can change between refresh and click.
 local function details(bar, pin)
     local f = bar:GetParent()
-    if InCombatLockdown() or f.preview then return end
+    if InCombatLockdown() or f.preview or not bar:IsVisible() or not f.config then return end
     local panel = f.breakdown
     if not pin and (not GameTooltip or (panel and panel:IsShown())) then return end
     local src = bar.source
     if not readable(src) or secret(src.name) or type(src.name) ~= "string" then return end
+    if isDeathMetric(metricFor(f.config)[1]) then
+        -- The actual displayed entry owns the recap id, including duplicate names.
+        -- Hover never opens it; Warcraft's own recap opens only from a direct click.
+        local id = src.deathRecapID
+        if pin and not secret(id) and type(id) == "number" and id > 0 and OpenDeathRecapUI then
+            clearDetails(bar)
+            closeDetails(f)
+            OpenDeathRecapUI(id)
+        end
+        return
+    end
     local guid, creature = src.sourceGUID, src.sourceCreatureID
     if secret(guid) or secret(creature) or not (guid or creature) then return end
     if pin then
@@ -386,7 +469,7 @@ local function render(frame)
     for i, bar in ipairs(frame.rows) do
         local index = frame.offset+i
         if i <= count and readable(list[index]) then drawRow(bar, p, s, list[index], index)
-        else bar:Hide() end
+        else bar.source = nil; bar:Hide() end
     end
     if n == 0 then closeDetails(frame) end
     frame.empty:SetShown(n == 0)
@@ -428,6 +511,7 @@ local function selectView(f, key, id)
     closeDetails(f)
     local p = f.config
     if key then
+        if not isSupportedMetric(key) then return end
         p.metric = key
         p.healing = nil
         for i, bar in ipairs(f.rows) do layoutRow(bar,p,i) end
@@ -495,6 +579,13 @@ end
 local function meterActions(f, button)
     if f.preview or not (MenuUtil and MenuUtil.CreateContextMenu) then return end
     MenuUtil.CreateContextMenu(button,function(_,root)
+        local config = f.config
+        local native = root:CreateButton("WoW original (all windows)",function()
+            if config and f.config == config and f:IsVisible() and Dock.WindowSkins and Dock.WindowSkins.SetNativeMeterMode then
+                Dock.WindowSkins:SetNativeMeterMode(config)
+            end
+        end)
+        if InCombatLockdown() or not Dock:CanEditFloatingOpacity() then native:SetEnabled(false) end
         local reset = root:CreateButton("Reset data",function() requestReset(f) end)
         if not canReset(f) then reset:SetEnabled(false) end
         root:CreateCheckbox("Confirm before resetting", function()
@@ -533,10 +624,15 @@ local function buildHeader(f)
             return
         end
         MenuUtil.CreateContextMenu(button, function(_, root)
-            for i, item in ipairs(metrics) do
-                local key = item[1]
-                if i <= 2 or (Enum.DamageMeterType and Enum.DamageMeterType[key]) then
-                    root:CreateButton(item[2],function() selectView(f,key) end)
+            for _, group in ipairs(metricGroups) do
+                local titleShown = false
+                for _, index in ipairs(group[2]) do
+                    local item = metrics[index]
+                    local key = item[1]
+                    if isSupportedMetric(key) then
+                        if not titleShown and root.CreateTitle then root:CreateTitle(group[1]); titleShown = true end
+                        root:CreateButton(item[2],function() selectView(f,key) end)
+                    end
                 end
             end
         end)
@@ -641,10 +737,10 @@ local function apply(f, p)
     for _, b in ipairs({f.metric,f.segment,f.gear,f.edit,f.fold}) do b:ClearAllPoints() end
     f.metric:SetPoint("TOPLEFT",4,-3)
     f.metric:SetSize(metricWidth,h)
-    f.metric:GetFontString():SetFont(Dock.Fonts.Face("meter"), math.min(Dock.Fonts.Size(p.title,"meter"),metricWidth/(p.width < 200 and 3.2 or p.width < 255 and 4.6 or 7.5)),Dock.Fonts.Flags("meter"))
+    meterFont(f.metric:GetFontString(), math.min(Dock.Fonts.Size(p.title,"meter"),metricWidth/(p.width < 200 and 3.2 or p.width < 255 and 4.6 or 7.5)))
     f.segment:SetPoint("LEFT",f.metric,"RIGHT",2,0)
     f.segment:SetSize(segmentWidth,h)
-    f.segment:GetFontString():SetFont(Dock.Fonts.Face("meter"),math.min(12,Dock.Fonts.Size(p.title,"meter")),Dock.Fonts.Flags("meter"))
+    meterFont(f.segment:GetFontString(),math.min(12,Dock.Fonts.Size(p.title,"meter")))
     f.gear:SetPoint("LEFT",f.segment,"RIGHT",2,0)
     f.gear:SetSize(20,h)
     f.edit:SetPoint("LEFT",f.gear,"RIGHT",2,0)

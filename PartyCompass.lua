@@ -105,7 +105,7 @@ local function PlaceTabs()
     for index, member in ipairs(members) do
         local tab = tabs[index]
         local label = tab:GetFontString()
-        if tab.font then label:SetFont(tab.font, math.max(7, tab.fontSize * scale), tab.fontFlags) end
+        if tab.font then Dock.Fonts.ApplyFont(label, tab.font, math.max(7, tab.fontSize * scale), tab.fontFlags or "", "party") end
         -- Reserve enough space for the name and a distance in kilometres.
         label:SetText(member.labelName .. " 9.9 km")
         local textWidth = math.ceil(label:GetUnboundedStringWidth()) + (labelLeft + labelRight) * scale + 2
@@ -148,7 +148,7 @@ end
 
 local function PaintLabel(tab, member, suffix, availableWidth)
     local label = tab:GetFontString()
-    if tab.font then label:SetFont(tab.font, tab.labelSize, tab.fontFlags) end
+    if tab.font then Dock.Fonts.ApplyFont(label, tab.font, tab.labelSize, tab.fontFlags or "", "party") end
     local name = member.labelName
     label:SetText(name .. suffix)
     local width = label:GetUnboundedStringWidth()
@@ -159,7 +159,7 @@ local function PaintLabel(tab, member, suffix, availableWidth)
         width = label:GetUnboundedStringWidth()
     end
     if tab.font and width > availableWidth then
-        label:SetFont(tab.font, math.max(1, tab.labelSize * availableWidth / width), tab.fontFlags)
+        Dock.Fonts.ApplyFont(label, tab.font, math.max(1, tab.labelSize * availableWidth / width), tab.fontFlags or "", "party")
         width = label:GetUnboundedStringWidth()
     end
     if member.colourCode then label:SetText(member.colourCode .. name .. "|r" .. suffix) end

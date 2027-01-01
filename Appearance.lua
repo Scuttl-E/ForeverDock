@@ -596,6 +596,7 @@ function Appearance:Apply()
         end)
     end
     if currentSettings then
+        Dock.ActionStyles.PlayerAuras(Dock.ActionStyles.Get(currentSettings, "playerAuraStyle"))
         SetAuraGroup("immersiveHideBuffs", BuffFrame)
         SetAuraGroup("immersiveHideDebuffs", DebuffFrame)
     end
@@ -604,6 +605,7 @@ function Appearance:Apply()
 end
 
 function Appearance:Relinquish()
+    Dock.ActionStyles.PlayerAuras("Native")
     Dock.Heading:Hide()
     transition = nil
     if watcher then watcher:Hide() end

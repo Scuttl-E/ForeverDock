@@ -170,8 +170,7 @@ local function TrackerFont(size, face)
         font:SetFontObject(base)
         if face then
             local _, _, flags = base:GetFont()
-            font:SetFont(face, Dock.Fonts.Size(size, "objective", true), Dock.Fonts.Flags("objective", flags, true))
-            Dock.Fonts.Shadow(font, "objective", true)
+            Dock.Fonts.ApplyFont(font, face, Dock.Fonts.Size(size, "objective", true), Dock.Fonts.Flags("objective", flags, true, face), "objective", true)
         else
             font:SetFontHeight(size)
         end

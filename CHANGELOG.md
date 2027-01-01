@@ -1,3 +1,15 @@
+## 0.5.0 Beta 24
+
+- **Expanded class support and native functionality:** A comprehensive review of class-specific controls, preserving access to native abilities, stances, forms, pets, summons and special action bars. Added Druid mana while shapeshifted, Hunter pet happiness and information, docked Shaman totems with native dismissal, Rogue/Druid combo points, and supported encounter resource bars and counters.
+- **New artwork and enhanced unit frames:** Distinctive Classic and Modern artwork for elite, rare, rare elite and boss targets, threat-coloured portrait rims, cast bars and integrated quest, raid, PvP and group indicators. Customisable miniature target-of-target frames inherit the parent style or use independent settings. Improved preview controls and native targeting, right-click menus and tooltips.
+- **New nameplate system:** Independently customise friendly players, friendly NPCs, enemy players and enemy NPCs with Native, Classic or Modern styles. Adjust health-bar visibility, colours, opacity, name and level placement, dimensions, aura positioning and indicators. A live-updating preview allows you to design and compare styles without a target.
+- **Health and resource feedback:** Added incoming healing, damage absorbs, heal absorbs and temporary maximum-health changes to supported player, target and companion frames. Independently customise centre-dock health and power text.
+- **Unified visual styling:** New Native, Classic and Modern designs for action bars, cooldowns, swing timers, class abilities and buff/debuff icons. Apply a consistent style across the interface or customise groups separately, with matching hover effects.
+- **Fonts and text effects:** Added Overpass Bold, expanded font, size, outline, shadow and Slug rendering choices where supported, with a clearer distinction between ForeverDock components and original WoW UI text.
+- **Redesigned options and layout editing:** A cleaner interface with dedicated component pages, improved previews, consistent controls, retained navigation and scroll position, a minimisable layout inspector and more intuitive positioning.
+- **Expanded damage meter:** All ten supported native metrics, including DPS, HPS, Avoidable Damage Taken, Enemy Damage Taken and Deaths. Improved metric selection and formatting, access to native death recaps where available, and an option to restore WoW's original meter.
+- **Compatibility and quality-of-life improvements:** Improved bag and micro-menu access, Quick Keybind mode, native frame ownership and restoration, restricted combat-data handling and tooltip behaviour. Numerous interface fixes while retaining existing profiles and customization choices.
+
 ## 0.5.0 Beta 23
 
 - **Universal mount button** replaces the Warhorse shortcut. Left-click or use your existing keybinding to summon your mount. Right-click to choose from your character's collected mounts and learned class mounts. The tooltip shows the current mount and how to open the menu.

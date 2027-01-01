@@ -8,6 +8,42 @@ local menuButton, optionsButton, bagsButton, mountButton, drawer
 local optionsRect, optionsSettings
 local managedMenu
 local bagHolder, nativeBags
+local bagStatus, microMenuStatus
+local parityWatcher
+local function KnownFlag(value, desired)
+    return not isSecret(value) and type(value) == "boolean" and value == desired
+end
+
+-- A hidden drawer is not worth losing access to native buttons in combat.
+-- Only use ordinary Show/Hide when the *entire* subtree is known unprotected.
+-- A protected, forbidden, missing or opaque frame always stays with Blizzard.
+local function DrawerSafe(frame)
+    if isSecret(frame) or not frame then return false end
+    local ok, safe = pcall(function()
+        local function Inspect(f)
+            if isSecret(f) or not f.IsProtected or not f.IsForbidden
+                or not KnownFlag(f:IsProtected(),false) or not KnownFlag(f:IsForbidden(),false) then return false end
+            if f.CanChangeProtectedState and not KnownFlag(f:CanChangeProtectedState(),true) then return false end
+            for _, child in ipairs({f:GetChildren()}) do if not Inspect(child) then return false end end
+            return true
+        end
+        return Inspect(frame)
+    end)
+    return ok and safe == true
+end
+
+local function DrawerGamepad()
+    if not (InputUtil and InputUtil.IsGamepadUIEnabled) then return false end
+    local ok, value = pcall(InputUtil.IsGamepadUIEnabled)
+    return not ok or not KnownFlag(value,false)
+end
+
+local function RefreshParity()
+    if Dock.RequestNativeParityRefresh then Dock:RequestNativeParityRefresh() end
+end
+
+function Controls:BagStatus() return bagStatus end
+function Controls:MicroMenuStatus() return microMenuStatus end
 
 _G["BINDING_NAME_CLICK ForeverDockMenuShortcut:LeftButton"] = "Toggle game menu shortcuts"
 _G["BINDING_NAME_CLICK ForeverDockOptionsShortcut:LeftButton"] = "Toggle ForeverDock options"
@@ -15,7 +51,9 @@ _G["BINDING_NAME_CLICK ForeverDockMountShortcut:LeftButton"] = "Summon selected 
 _G["BINDING_NAME_CLICK ForeverDockBagsShortcut:LeftButton"] = "Toggle bags"
 
 local function HasKeyringShortcut()
-    return nativeBags and KeyRingButton and KeyRingButton:IsShown() and KeyRingButton.Click
+    if not (KeyRingButton and KeyRingButton.Click and optionsSettings
+        and Dock.Layout.Managed(optionsSettings, "hideBlizzardBagBar")) then return false end
+    return KnownFlag(KeyRingButton:IsShown(),true)
 end
 
 local function HideControlTooltip(button)
@@ -25,8 +63,10 @@ end
 local function ShowControlTooltip(button)
     GameTooltip_SetDefaultAnchor(GameTooltip, button)
     GameTooltip:SetText(button.controlLabel)
-    if button == bagsButton and HasKeyringShortcut() then
-        GameTooltip:AddLine("Right-click for keyring.")
+    if button == bagsButton then
+        if HasKeyringShortcut() then GameTooltip:AddLine("Right-click for keyring.") end
+        if nativeBags then GameTooltip:AddLine("Shift-click for individual bag slots.")
+        else GameTooltip:AddLine("Individual bag slots remain on WoW's bag bar.") end
     end
     if button == mountButton then
         if button.mountID ~= optionsSettings.mountSpell then
@@ -204,16 +244,20 @@ local function Build()
     drawer:Hide()
     drawer:SetScript("OnShow", function(self) self.closeAt = GetTime() + drawerTimeout end)
     drawer:SetScript("OnUpdate", function(self)
-        if self.closeAt and GetTime() >= self.closeAt then Controls:CloseMenu() end
+        if self.closeAt and GetTime() >= self.closeAt then
+            self.closeAt = nil
+            Controls:CloseMenu()
+        end
     end)
 
     menuButton = NewIconButton("ForeverDockMenuShortcut", Dock.Theme.MenuIcon, "Menu")
     menuButton:SetScript("OnClick", function()
-        if InCombatLockdown() or not managedMenu or managedMenu:GetParent() ~= drawer then return end
+        if not managedMenu then return end
+        if managedMenu:GetParent() ~= drawer or not DrawerSafe(drawer) or DrawerGamepad() then RefreshParity(); return end
         if drawer:IsShown() then
             drawer:Hide()
         else
-            Dock.Options:Close()
+            if not InCombatLockdown() then Dock.Options:Close() end
             drawer:Show()
         end
     end)
@@ -229,11 +273,24 @@ local function Build()
     bagsButton:SetScript("OnClick", function(_, mouseButton)
         if not bagsButton:IsVisible() then return end
         if mouseButton == "RightButton" then
-            if HasKeyringShortcut() then KeyRingButton:Click("LeftButton") end
+            if HasKeyringShortcut() and (not InCombatLockdown() or DrawerSafe(KeyRingButton)) then
+                KeyRingButton:Click("LeftButton")
+            end
+        elseif nativeBags and IsShiftKeyDown and IsShiftKeyDown() then
+            if nativeBags.frame:GetParent() == bagHolder and DrawerSafe(bagHolder) and not DrawerGamepad() then
+                bagHolder:SetShown(not bagHolder:IsShown())
+            else RefreshParity() end
         elseif ToggleAllBags then
             ToggleAllBags()
         elseif ToggleBackpack then
             ToggleBackpack()
+        end
+    end)
+    bagsButton:SetScript("OnReceiveDrag", function()
+        if nativeBags then
+            if nativeBags.frame:GetParent() == bagHolder and DrawerSafe(bagHolder) and not DrawerGamepad() then
+                bagHolder:Show()
+            else RefreshParity() end
         end
     end)
 end
@@ -403,25 +460,136 @@ local function BuildMountButton()
     return button
 end
 
-local function ReleaseNativeBags()
-    if nativeBags and nativeBags.frame:GetParent() == bagHolder then
-        nativeBags.frame:SetParent(nativeBags.parent)
-    end
-    nativeBags = nil
+-- Compare an owned anchor so a third-party/native reposition is not erased.
+local function OwnsBagAnchor(frame)
+    local points = Dock.ReadNativePoints(frame)
+    if not points or #points ~= 1 then return false end
+    local point, owner, rel, x, y = unpack(points[1],1,5)
+    return point == "BOTTOMLEFT" and owner == bagHolder and rel == "BOTTOMLEFT"
+        and math.abs(x-drawerPadding) < .01 and math.abs(y-drawerPadding) < .01
 end
 
-local function RetireNativeBags()
-    if nativeBags and nativeBags.frame == BagsBar and BagsBar:GetParent() == bagHolder then return end
+local function ReleaseNativeBags()
+    if nativeBags then
+        local saved, frame = nativeBags, nativeBags.frame
+        local ownsParent = frame:GetParent() == bagHolder
+        local current = Dock.ReadNativePoints(frame)
+        local ownsAnchor = ownsParent and (not current or #current == 0)
+        for _, point in ipairs(current or {}) do
+            -- A shifted FD anchor is still an FD anchor. Only preserve points
+            -- genuinely belonging to another parent/owner.
+            if point[2] == bagHolder then ownsAnchor = true; break end
+        end
+        if ownsParent then frame:SetParent(saved.parent) end
+        if ownsAnchor then
+            frame:ClearAllPoints()
+            for _, point in ipairs(saved.points) do frame:SetPoint(unpack(point,1,5)) end
+        end
+    end
+    nativeBags = nil
+    if bagHolder then bagHolder:Hide() end
+end
+
+local function NativeBagsSize()
+    if not nativeBags or nativeBags.frame:GetParent() ~= bagHolder or not OwnsBagAnchor(nativeBags.frame) then return end
+    local frame = nativeBags.frame
+    local scale, width, height = frame:GetScale(), frame:GetWidth(), frame:GetHeight()
+    if not isSecret(scale) and not isSecret(width) and not isSecret(height)
+        and type(scale) == "number" and type(width) == "number" and type(height) == "number" then
+        bagHolder:SetSize(width*scale+2*drawerPadding, height*scale+2*drawerPadding)
+    end
+end
+
+local bagSizeHooks = {}
+local function AcquireNativeBags()
+    if nativeBags and nativeBags.frame == BagsBar and BagsBar:GetParent() == bagHolder
+        and OwnsBagAnchor(BagsBar) and DrawerSafe(bagHolder) and not DrawerGamepad() then return true end
     ReleaseNativeBags()
-    if not BagsBar then return end
+    if not BagsBar or DrawerGamepad() or BagsBar:GetParent() ~= UIParent
+        or not KnownFlag(BagsBar:IsShown(),true) or not DrawerSafe(BagsBar) then return false end
+    local points = Dock.ReadNativePoints(BagsBar)
+    if not points or #points == 0 then return false end
+    -- Only claim Blizzard's own bag bar, not a replacement or independently
+    -- anchored third-party bar. Edit Mode/native geometry is retained on release.
+    for _, point in ipairs(points) do
+        if point[2] ~= UIParent and point[2] ~= MicroButtonAndBagsBar then return false end
+    end
     if not bagHolder then
-        -- Hide the parent, so no invisible bag button can intercept clicks
-        -- and native code can continue maintaining its own bag row state.
         bagHolder = CreateFrame("Frame", nil, Dock.Canvas)
+        bagHolder:SetFrameStrata("HIGH")
+        bagHolder:SetClampedToScreen(true)
+        Dock.Theme.PaintPanel(bagHolder)
         bagHolder:Hide()
     end
-    nativeBags = { frame = BagsBar, parent = BagsBar:GetParent() }
-    BagsBar:SetParent(bagHolder)
+    if not DrawerSafe(bagHolder) then return false end
+    nativeBags = { frame = BagsBar, parent = BagsBar:GetParent(), points = points }
+    local ok = pcall(function()
+        BagsBar:SetParent(bagHolder)
+        BagsBar:ClearAllPoints()
+        BagsBar:SetPoint("BOTTOMLEFT",bagHolder,"BOTTOMLEFT",drawerPadding,drawerPadding)
+    end)
+    if not ok or not DrawerSafe(bagHolder) then ReleaseNativeBags(); return false end
+    NativeBagsSize()
+    if not bagSizeHooks[BagsBar] then
+        bagSizeHooks[BagsBar] = true
+        BagsBar:HookScript("OnSizeChanged", function()
+            if nativeBags and not InCombatLockdown() and DrawerSafe(bagHolder) then NativeBagsSize() end
+        end)
+    end
+    return true
+end
+
+local function ReleaseMicroMenu()
+    if managedMenu and managedMenu:GetParent() == drawer then managedMenu:ResetMicroMenuPosition() end
+    managedMenu = nil
+    if drawer then drawer:Hide() end
+end
+
+local function AcquireMicroMenu()
+    local native = MicroMenu
+    if managedMenu and managedMenu == native and managedMenu:GetParent() == drawer
+        and DrawerSafe(drawer) and not DrawerGamepad() then return true end
+    ReleaseMicroMenu()
+    if DrawerGamepad() or not (native and native.OverrideMicroMenuPosition and native.ResetMicroMenuPosition
+        and native:GetParent() == MicroMenuContainer and DrawerSafe(native) and DrawerSafe(drawer)) then return false end
+    managedMenu = native
+    -- Native override/reset APIs keep Blizzard responsible for special-mode layout.
+    local ok = pcall(native.OverrideMicroMenuPosition,native,drawer,"BOTTOMLEFT",drawer,"BOTTOMLEFT",drawerPadding,drawerPadding,false)
+    if not ok then
+        if native:GetParent() == drawer then ReleaseMicroMenu()
+        elseif native:GetParent() == MicroMenuContainer then
+            -- Override can set the scale before parenting. Undo partial changes.
+            native:ResetMicroMenuPosition()
+            managedMenu = nil
+        else managedMenu = nil end
+        return false
+    end
+    if native:GetParent() ~= drawer or not DrawerSafe(drawer) then ReleaseMicroMenu(); return false end
+    return true
+end
+
+-- Some special UI/device changes can transfer the actual native widgets.
+-- Ask the ordinary OOC recovery path to re-evaluate ownership only on a
+-- meaningful transition. Never reparent or run Edit Mode from this event.
+local function WatchParity()
+    if not parityWatcher then
+        parityWatcher = CreateFrame("Frame")
+        parityWatcher:SetScript("OnEvent", function(_, event)
+            if not optionsSettings then return end
+            local bagLost = nativeBags and (nativeBags.frame ~= BagsBar or nativeBags.frame:GetParent() ~= bagHolder
+                or not OwnsBagAnchor(nativeBags.frame) or not DrawerSafe(bagHolder) or DrawerGamepad())
+            local microLost = managedMenu and (managedMenu ~= MicroMenu or managedMenu:GetParent() ~= drawer
+                or not DrawerSafe(drawer) or DrawerGamepad())
+            local configurationTransition = event ~= "PLAYER_REGEN_DISABLED" and event ~= "PLAYER_REGEN_ENABLED"
+            if bagLost or microLost or event == "GAME_PAD_ACTIVE_CHANGED"
+                or configurationTransition and (bagStatus or microMenuStatus) then RefreshParity() end
+        end)
+    end
+    for _, event in ipairs({"PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","PLAYER_ENTERING_WORLD",
+        "GAME_PAD_ACTIVE_CHANGED","UPDATE_OVERRIDE_ACTIONBAR","UPDATE_VEHICLE_ACTIONBAR",
+        "UPDATE_POSSESS_BAR","PET_BATTLE_OPENING_START","PET_BATTLE_CLOSE","EDIT_MODE_LAYOUTS_UPDATED"}) do
+        pcall(parityWatcher.RegisterEvent,parityWatcher,event)
+    end
 end
 
 -- A flight can begin while the native action bar is hidden.
@@ -471,33 +639,45 @@ function Controls:Apply(layout, settings)
     local log=optionsButton.logToggle
     PlaceLogIcon(log,optionsButton,optionsRect,layout.health)
     ShowIconButton(optionsButton, optionsRect)
-    local native = MicroMenu
-    if native and native.OverrideMicroMenuPosition and native.ResetMicroMenuPosition
-        and native:GetParent() == MicroMenuContainer then
-        -- Let Blizzard reclaim this menu for its special frames when needed.
-        managedMenu = native
-        native:OverrideMicroMenuPosition(drawer, "BOTTOMLEFT", drawer, "BOTTOMLEFT", drawerPadding, drawerPadding, false)
-    end
-    if managedMenu and managedMenu:GetParent() == drawer then
+    local wantMicro = Dock.Layout.Managed(settings,"dockMicroMenu")
+    local wantBags = Dock.Layout.Managed(settings,"hideBlizzardBagBar")
+    if wantMicro and AcquireMicroMenu() then
+        microMenuStatus = nil
         ShowIconButton(menuButton, layout.menu)
         drawer:ClearAllPoints()
         drawer:SetPoint("BOTTOMLEFT", menuButton, "TOPLEFT", 0, 6)
         local scale = managedMenu:GetScale()
         drawer:SetSize(managedMenu:GetWidth() * scale + 2 * drawerPadding, managedMenu:GetHeight() * scale + 2 * drawerPadding)
+        if not DrawerSafe(drawer) then
+            ReleaseMicroMenu()
+            menuButton:Hide()
+            microMenuStatus = "WoW game menu retained for combat access."
+        end
     else
+        ReleaseMicroMenu()
         menuButton:Hide()
-        drawer:Hide()
+        microMenuStatus = wantMicro and "WoW game menu retained for combat access." or nil
     end
 
-    if Dock.Layout.Managed(settings, "hideBlizzardBagBar") and (ToggleAllBags or ToggleBackpack) then
-        RetireNativeBags()
-    else
-        ReleaseNativeBags()
-    end
     if ToggleAllBags or ToggleBackpack then
         ShowIconButton(bagsButton, layout.bags)
+        if wantBags and AcquireNativeBags() then
+            bagStatus = nil
+            bagHolder:ClearAllPoints()
+            bagHolder:SetPoint("BOTTOMRIGHT",bagsButton,"TOPRIGHT",0,6)
+            NativeBagsSize()
+            if not DrawerSafe(bagHolder) then
+                ReleaseNativeBags()
+                bagStatus = "WoW bag slots retained for safe access."
+            end
+        else
+            ReleaseNativeBags()
+            bagStatus = wantBags and "WoW bag slots retained for safe access." or nil
+        end
     else
+        ReleaseNativeBags()
         bagsButton:Hide()
+        bagStatus = nil
     end
     if not mountButton then mountButton = BuildMountButton() end
     PlaceIconButton(mountButton, layout.warhorse)
@@ -509,13 +689,15 @@ function Controls:Apply(layout, settings)
     mountButton:RegisterEvent("PLAYER_REGEN_ENABLED")
     RefreshMount(mountButton)
     PlaceFlightStop()
+    WatchParity()
 
     Dock.Appearance:SetGroup("utilities", { layout.menu, layout.options, layout.bags, layout.warhorse, log },
         { menuButton, optionsButton, bagsButton, mountButton }, function() return drawer:IsShown() end)
 end
 
 function Controls:CloseMenu()
-    if not InCombatLockdown() and drawer then drawer:Hide() end
+    if drawer and DrawerSafe(drawer) then drawer:Hide()
+    elseif managedMenu then RefreshParity() end
 end
 
 function Controls:PaintEditModePreview(parent, layout)
@@ -553,11 +735,11 @@ end
 function Controls:Relinquish()
     if InCombatLockdown() then return nil, "The menu and bag row can be restored when combat ends." end
     if flightStop then flightStop:UnregisterAllEvents() flightStop:Hide() end
+    if parityWatcher then parityWatcher:UnregisterAllEvents() end
     ReleaseNativeBags()
-    if managedMenu and managedMenu:GetParent() == drawer then
-        managedMenu:ResetMicroMenuPosition()
-    end
-    managedMenu = nil
+    ReleaseMicroMenu()
+    microMenuStatus, bagStatus = nil, nil
+    optionsSettings = nil
     if drawer then
         drawer:Hide()
         menuButton:Hide()

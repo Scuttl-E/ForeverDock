@@ -8,3 +8,8 @@ Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-gree
 
 The original Cabin, Noto Sans and Roboto fonts are included separately
 with their respective copyright notices and OFL licences.
+
+Overpass Bold version 4.000 is the unmodified official static weight 700 font.
+Copyright 2021 The Overpass Project Authors (https://github.com/RedHatOfficial/Overpass).
+Distributed under the SIL Open Font License 1.1 (see Overpass-OFL.txt).
+Source: https://github.com/RedHatOfficial/Overpass/tree/c580d28bfab7f39013568e684a65eeb23eff588d

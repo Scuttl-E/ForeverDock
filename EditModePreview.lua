@@ -13,7 +13,7 @@ local function PreviewFrame(name, parent)
     return frame
 end
 
-local function PaintRow(number, rect, backdrop)
+local function PaintRow(number, rect, style, backdrop)
     local row = rows[number]
     if not row then
         row = PreviewFrame("ForeverDockEditModePreviewRow" .. number, root)
@@ -31,8 +31,9 @@ local function PaintRow(number, rect, backdrop)
             slot = PreviewFrame(nil, row)
             slot.icon = slot:CreateTexture(nil, "ARTWORK")
             slot.icon:SetAllPoints()
-            Dock.Theme.ButtonTrim(slot):SetAlpha(0.82)
-            Dock.Theme.MaskActionTextures(slot)
+            slot.fdTrim = Dock.Theme.ButtonTrim(slot)
+            slot.fdTrim:SetAlpha(0.82)
+            slot.fdMask = Dock.Theme.MaskActionTextures(slot)
             row.slots[index] = slot
         end
         local position = rect.positions and rect.positions[index]
@@ -42,6 +43,7 @@ local function PaintRow(number, rect, backdrop)
         slot:ClearAllPoints()
         slot:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", x, y)
         local icon = Dock.ActionButtons:GetEditModeIcon(number, index)
+        Dock.ActionStyles.Icon(slot, style)
         slot.icon:SetTexture(icon)
         slot.icon:SetShown(icon ~= nil)
         slot:SetShown(icon ~= nil or not rect.hideEmpty)
@@ -88,7 +90,7 @@ function Preview:Show(layout, settings)
     for _, position in ipairs(Dock.Layout.DockedBars) do
         local number = Dock.Layout.GetDockedBar(settings, position.key).bar
         local rect = layout.bars[number]
-        if rect and not rect[state .. "Hidden"] then PaintRow(number, FixedRect(rect, state)) end
+        if rect and not rect[state .. "Hidden"] then PaintRow(number, FixedRect(rect, state), Dock.ActionStyles.Get(settings, "actionStyle")) end
     end
 
     local floating = settings.floatingDisplay
@@ -96,7 +98,7 @@ function Preview:Show(layout, settings)
         if (floating == "always" or floating == role) and Dock.Bars:IsCombatVisible(role) then
             local source = Dock.Layout.GetFloatingSource(settings, role)
             local profile = role == "offense" and settings or settings.healingBar
-            PaintRow(source, FixedRect(layout.bars[source], state), profile.combatBackground)
+            PaintRow(source, FixedRect(layout.bars[source], state), Dock.ActionStyles.Get(settings, "situationalStyle"), profile.combatBackground)
         end
     end
     root:Show()

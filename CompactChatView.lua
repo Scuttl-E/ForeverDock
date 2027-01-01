@@ -161,7 +161,10 @@ local function ApplyTypography(frame, stockLabel, stockButton)
         if file then font, size, flags = file, height * scale, style end
         r, g, b, a = stockLabel:GetTextColor()
     end
-    if font then frame.label:SetFont(Dock.Fonts.Face("chat",font), Dock.Fonts.Size(size, "chat"), Dock.Fonts.Flags("chat", flags)) end
+    if font then
+        local face = Dock.Fonts.Face("chat",font)
+        Dock.Fonts.ApplyFont(frame.label, face, Dock.Fonts.Size(size, "chat"), Dock.Fonts.Flags("chat", flags, false, face), "chat")
+    end
     if not isSecret(r) and not isSecret(g) and not isSecret(b) and not isSecret(a) and r and g and b then
         Dock.Theme.UnbindColor(frame.label)
         frame.label:SetTextColor(r, g, b, a or 1)
@@ -247,7 +250,8 @@ local function ReadFeedFont(fontSource, overrideSize)
     local height = size
     if ReadableNumber(overrideSize) and overrideSize > 0 then height = Dock.Fonts.Size(overrideSize, "chat")
     elseif not fontSource then height = Dock.Fonts.Size(size, "chat") end
-    return Dock.Fonts.Face("chat",font), height * scale, Dock.Fonts.Flags("chat", flags)
+    local face = Dock.Fonts.Face("chat",font)
+    return face, height * scale, Dock.Fonts.Flags("chat", flags, false, face)
 end
 
 local function LayoutFeed(width, height, feed, fontSource, overrideSize)
@@ -256,7 +260,7 @@ local function LayoutFeed(width, height, feed, fontSource, overrideSize)
 
     local font, size, flags = ReadFeedFont(fontSource, overrideSize)
     local sample = GetFeedLine(1)
-    if font then sample:SetFont(font, size, flags) end
+    if font then Dock.Fonts.ApplyFont(sample, font, size, flags, "chat") end
     local fontHeight = sample.GetLineHeight and sample:GetLineHeight() or select(2, sample:GetFont())
     local lineHeight = math.ceil(math.max(12, fontHeight) + 1)
     local top = inset + tabHeight + 6
@@ -272,7 +276,7 @@ local function LayoutFeed(width, height, feed, fontSource, overrideSize)
         used = used + 1
         local entry, text = feed[index], GetFeedLine(used)
         text.feedEntry = entry
-        if used > 1 and font then text:SetFont(font, size, flags) Dock.Fonts.Shadow(text, "chat") end
+        if used > 1 and font then Dock.Fonts.ApplyFont(text, font, size, flags, "chat") end
         text:SetSize(width, remaining * lineHeight)
         text:SetMaxLines(remaining)
         local channelR, channelG, channelB = ReadChatColor(entry.color)

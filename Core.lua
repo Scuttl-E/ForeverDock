@@ -362,7 +362,7 @@ local function Restore()
     applied, currentLayout = false, nil
     Dock.Options:Close()
     local issues = {}
-    for _, name in ipairs({ "FlagCarriers", "LootRolls", "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "SituationalFrames", "Bars", "CombatRows" }) do
+    for _, name in ipairs({ "Nameplates", "FlagCarriers", "LootRolls", "TimerVisibility", "Appearance", "Tooltip", "ObjectiveSkin", "QuestRoutes", "WindowSkins", "Chat", "Panels", "Player", "Portrait", "Controls", "PartyCompass", "ClassControls", "SituationalFrames", "Bars", "CombatRows" }) do
         local module = Dock[name]
         if module then
             local ok, restored, reason = pcall(module.Relinquish, module)
@@ -414,12 +414,13 @@ local function Apply(requireCompleteLayout)
         Dock.CombatRows:Prepare(layout, settings)
         local moved, moveError = Dock.Bars:Apply(layout, profile)
         if not moved then error(moveError or "The native bars could not be positioned.", 0) end
+        Dock.ActionStyles.RefreshAuras(settings)
         Dock.SituationalFrames:Apply(settings)
         local controlsPlaced, controlsError = Dock.ClassControls:Apply(layout, settings.classControlsMode)
         if not controlsPlaced then error(controlsError or "The class controls could not be placed.", 0) end
         Dock.PartyCompass:Apply(layout, settings)
-        Dock.Player:Apply(layout, settings.immersiveMode == true)
-        Dock.Portrait:Apply(layout.portrait, layout, settings.keepPlayerFrame)
+        Dock.Player:Apply(layout, settings.immersiveMode == true, settings)
+        Dock.Portrait:Apply(layout.portrait, layout, settings)
         Dock.QuestRoutes.SyncTrackerProvider()
         Dock.Panels:Apply(layout, profile)
         local chatEnabled = Dock.Layout.Managed(settings, "chat")
@@ -449,6 +450,7 @@ local function Apply(requireCompleteLayout)
         end
         if warning and warning ~= storageIssue then Print(warning) end
         storageIssue = warning
+        Dock.Nameplates:Apply(settings)
         Dock.Options:Refresh(settings, layout.options, layout)
         if layout.storageExpanded then
             ForeverDockProfiles = ForeverDockProfiles or {}
@@ -476,6 +478,12 @@ local function QueueApply()
         applyQueued = false
         Apply()
     end)
+end
+
+-- Capability loss requests the normal, coalesced apply/recovery path.
+-- Call once on a capability transition, never on every failed update.
+function Dock:RequestNativeParityRefresh()
+    QueueApply()
 end
 
 -- The exit callback can precede Blizzard clearing its Edit Mode flag.
@@ -557,6 +565,17 @@ end
 -- Compare only saved setup values. These two root fields are assigned by Apply,
 -- not controls; keep them in the saved snapshot for backward-compatible loading.
 local derived = { floatingStorage = true, situationalReference = true, situationalNameplateLegacy = true }
+-- These old per-frame treatment fields have no effect on the unified font
+-- settings. Ignore them in effective profile comparisons but retain bytes
+-- in working and saved profiles for recovery / compatibility with old builds.
+for _,role in ipairs({"situationalPlayer","situationalEnemy","situationalFriendly"}) do
+    for _,orientation in ipairs({"","Vertical"}) do
+        derived[role..orientation.."TextOutline"]=true
+        if role~="situationalPlayer" then
+            derived[role..orientation.."AssistOverrideTextOutline"]=true
+        end
+    end
+end
 -- These optional switches have explicit fallbacks in the corresponding getters.
 -- Never treat nil as false in general (many defaults are true).
 local implicit = {
@@ -566,6 +585,14 @@ local implicit = {
     immersiveMode = false, immersiveKeepMinimap = false, immersiveWakeChat = true,
     immersiveFollowCenterTarget = true, immersivePauseInCombat = true,
     lootMode = "auto", flagCarrierOffsetX = 0,
+    -- Optional class supplement controls stay off on existing profiles.
+    -- Native parity and tooltip fallbacks are independent of these switches.
+    dockMana = false, dockHappy = false, dockDismiss = false,
+    keepPlayerFrame = false,
+    dockHealthText = "legacy", dockResourceText = "legacy",
+    nativeTargetMode = "keep",
+    actionStyle = "Native", situationalStyle = "Native",
+    auraStyle = "Native", playerAuraStyle = "Native",
 }
 
 -- These dictionaries have explicit getter defaults. Selecting a font area
@@ -583,10 +610,23 @@ local chatFlags = { compactChannelLabels = true, fullChatShortLabels = false,
     playerLevels = true, classColours = true, keepMessagesVisible = true }
 
 local function ImplicitValue(t, key, scope)
+    if scope==true and key=="friendlyNpcPlateHealth" then return true end
     if scope == true then
         -- Without the minimap, a missing immersive compass setting means on.
         if key == "headingImmersive" then return not t.immersiveKeepMinimap end
         if key == "fonts" or key == "components" or key == "windowSkins" then return empty end
+        if key == "cooldownStyle" then
+            -- Missing still means the old per-swing style if any saved
+            -- custom swing lacks its nativeStyle opt-out.
+            local layouts=type(t.timerLayouts)=="table" and t.timerLayouts
+            if layouts then
+                for _,name in ipairs({"mainHand","offHand","ranged"}) do
+                    local saved=layouts[name]
+                    if type(saved)=="table" and not saved.nativeStyle then return nil end
+                end
+            end
+            return "Native"
+        end
         local value = implicit[key]
         if value ~= nil then return value end
         return Dock.SituationalFrames:ImplicitPreference(key)
@@ -597,10 +637,18 @@ end
 
 local SameSetup
 local function SameField(a, b, key, scope)
+    -- This group has explicit per-role inheritance and a legacy root field.
+    -- Compare the same policy the module reads, not the raw table layout.
+    if scope == true and (key == "nameplates" or key == "friendlyNpcPlateHealth")
+        and Dock.NameplateSettings then return Dock.NameplateSettings:SameProfile(a,b) end
     if scope == true and derived[key] then return true end
     local left, right = a[key], b[key]
     if left == nil then left = ImplicitValue(a, key, scope) end
     if right == nil then right = ImplicitValue(b, key, scope) end
+    if scope=="fonts" and Dock.Fonts and Dock.Fonts.FramePreference then
+        left=Dock.Fonts.FramePreference(key,left)
+        right=Dock.Fonts.FramePreference(key,right)
+    end
     local child = scope == true and groups[key] or (scope == "appearance" and key == "chat" and "chatFlags")
     return SameSetup(left, right, child)
 end
@@ -888,6 +936,31 @@ local function ApplySettings(profile, changes, checkStorage)
     return false
 end
 
+-- Nameplate changes do not reposition the rest of the dock. Keep saved
+-- policy transactional if a new module unexpectedly rejects a refresh.
+local function UpdateNameplatePolicy(method,...)
+    if not CanAdjust() or not Dock.NameplateSettings:Enabled(settings) or not Dock.Nameplates:Available() then return false end
+    local old=Dock.CopyPreferences(settings.nameplates)
+    local legacy=settings.friendlyNpcPlateHealth
+    local ok,changed=pcall(Dock.NameplateSettings[method],Dock.NameplateSettings,settings,...)
+    if ok and changed then
+        local applied,result=pcall(Dock.Nameplates.Apply,Dock.Nameplates,settings)
+        if applied and result~=false then return true end
+    end
+    settings.nameplates=old;settings.friendlyNpcPlateHealth=legacy
+    pcall(Dock.Nameplates.Apply,Dock.Nameplates,settings)
+    return false
+end
+function Dock:SetNameplateSetting(scope,field,value)
+    return UpdateNameplatePolicy("Set",scope,field,value)
+end
+function Dock:ResetNameplateScope(scope)
+    return UpdateNameplatePolicy("Reset",scope)
+end
+function Dock:CopyNameplateScope(from,to)
+    return UpdateNameplatePolicy("Copy",from,to)
+end
+
 function Dock:SetHideMacroNames(hidden)
     if type(hidden) ~= "boolean" or not CanAdjust() then return false end
     return ApplySettings(settings, { hideMacroNames = hidden })
@@ -946,10 +1019,70 @@ function Dock:SetFlagCarrierOffset(value)
     return ApplySettings(settings, { flagCarrierOffsetX = value == 0 and CLEAR_PREFERENCE or value })
 end
 
+function Dock:SetDetailPosition(key, field, x, y)
+    local frames = Dock.SituationalFrames
+    if not CanAdjust() or not frames.Modes[key] then return false end
+    if field ~= "Cast" and field ~= "Assist" and field ~= "Points" then return false end
+    return ApplySettings(settings, {
+        [key..frames:Field(settings,key,field.."X")] = BoundedInteger(x,0,-2000,2000),
+        [key..frames:Field(settings,key,field.."Y")] = BoundedInteger(y,0,-2000,2000),
+    })
+end
+
+-- Miniature overrides are sparse, independent of the parent appearance.
+-- The current parent orientation determines the owning preference keys.
+-- Inherited values are never written by the renderer or by profile loading.
+function Dock:SetMiniatureScale(key, value)
+    local mini = self.MiniatureSettings
+    if not mini or not CanAdjust() or not Readable(value) then return false end
+    local stored = mini:ScaleKey(settings,key)
+    if not stored then return false end
+    if value == nil or value == "inherit" then
+        return ApplySettings(settings, { [stored] = CLEAR_PREFERENCE })
+    end
+    local normalized = mini:NormalizeScale(value)
+    if normalized == nil then return false end
+    return ApplySettings(settings, { [stored] = normalized })
+end
+
+function Dock:SetMiniatureAppearance(key, field, value)
+    local mini = self.MiniatureSettings
+    if not mini or not CanAdjust() or not Readable(value) then return false end
+    local stored = mini:Key(settings,key,field)
+    if not stored then return false end
+    if value == nil or value == "inherit" then
+        return ApplySettings(settings, { [stored] = CLEAR_PREFERENCE })
+    end
+    local normalized = mini:Normalize(settings,key,field,value)
+    if normalized == nil then return false end
+    return ApplySettings(settings, { [stored] = normalized })
+end
+
+function Dock:ResetMiniatureAppearance(key)
+    local mini = self.MiniatureSettings
+    if not mini or not mini:IsTarget(key) or not CanAdjust() then return false end
+    local changes = {}
+    for _,stored in ipairs(mini:OverrideKeys(settings,key)) do changes[stored] = CLEAR_PREFERENCE end
+    return ApplySettings(settings, changes)
+end
+
+local dockTextFormats = { legacy=true, none=true, current=true, percent=true, both=true, combined=true }
+function Dock:SetDockResourceText(field, value)
+    if not Readable(field) or not Readable(value)
+        or (field ~= "dockHealthText" and field ~= "dockResourceText")
+        or type(value) ~= "string" or not dockTextFormats[value] or not CanAdjust() then return false end
+    return ApplySettings(settings, { [field] = value })
+end
+
 function Dock:SetNativeFrame(field, value)
     if not CanAdjust() then return false end
+    for _, item in ipairs(Dock.FrameExtras.player) do
+        if field == item[1] and type(value) == "boolean" then
+            return ApplySettings(settings, { [field] = value })
+        end
+    end
     if (field == "keepPlayerFrame" and type(value) == "boolean")
-        or (field == "nativeTargetMode" and (value == "auto" or value == "keep" or value == "hide")) then
+        or (field == "nativeTargetMode" and (value == "keep" or value == "hide")) then
         return ApplySettings(settings, { [field] = value })
     end
     return false
@@ -1071,7 +1204,7 @@ function Dock:SetQuestRouteMode(kind, mode)
     return false
 end
 
-local componentKeys = { objectiveSkin = true, hideBlizzardBagBar = true, chat = true, tracker = true, minimap = true, tooltips = true, meter = true }
+local componentKeys = { nameplates = true, objectiveSkin = true, hideBlizzardBagBar = true, dockMicroMenu = true, chat = true, tracker = true, minimap = true, tooltips = true, meter = true }
 for _, part in ipairs(Dock.Layout.DockedBars) do componentKeys[part.key] = true end
 
 function Dock:SetComponentEnabled(key, enabled)
@@ -1387,12 +1520,20 @@ local function FinishEditMode()
 end
 
 for _, event in ipairs({
-    "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT",
+    "ADDON_LOADED", "PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "PLAYER_LOGOUT",
     "UI_SCALE_CHANGED", "DISPLAY_SIZE_CHANGED", "PLAYER_REGEN_ENABLED",
 }) do
     events:RegisterEvent(event)
 end
-events:SetScript("OnEvent", function(self, event)
+events:SetScript("OnEvent", function(self, event, loadedAddon)
+    if event == "ADDON_LOADED" then
+        if loadedAddon==addonName then
+            self:UnregisterEvent("ADDON_LOADED")
+            Dock.Fonts.PrepareWorldFonts(ForeverDockDB)
+        end
+        return
+    end
+    if event=="PLAYER_LOGIN" then Dock.Fonts.CancelBlockedTestPreparation() end
     if event == "PLAYER_LOGIN" then
         InitSettings()
         Dock.Fonts.Start(settings)

@@ -228,6 +228,11 @@ local function WorldTooltip(tip)
         local ok, _, unit = pcall(tip.GetUnit, tip)
         if ok and not isSecret(unit) and type(unit) == "string" and unit ~= "" then return true, true end
     end
+    -- Our secure unit surfaces use the same default-anchor SetUnit path as
+    -- world hover. If the tooltip data and GetUnit are restricted, its
+    -- positively identified owner still establishes the unit presentation.
+    -- A readable non-unit tooltip type always takes precedence above.
+    if current.dockUnit then return true, true end
     -- A mouseover in the world can have restricted data, including its type.
     return current.owner == UIParent or current.owner == WorldFrame, false
 end
@@ -461,6 +466,17 @@ local function Track(tip, state, anchorType)
     end
 end
 
+local function IsDockUnitOwner(owner)
+    if isSecret(owner) or not owner then return false end
+    local ok, result = pcall(function()
+        if not IsAccessible(owner) then return false end
+        local secure, unit = owner.dockSecureUnit, owner.unit
+        return not isSecret(secure) and secure == true and not isSecret(unit)
+            and (unit == "player" or unit == "target" or unit == "targettarget")
+    end)
+    return ok and result == true
+end
+
 local function TrackDefaultAnchor(tip, owner)
     if not slot or isSecret(tip) or tip ~= GameTooltip or isSecret(owner) or not IsAccessible(tip) then return end
     local anchorType = tip:GetAnchorType()
@@ -470,7 +486,7 @@ local function TrackDefaultAnchor(tip, owner)
     if not point or not defaultContainer or point[2] ~= defaultContainer then
         return
     end
-    Track(tip, { owner = owner, original = point }, anchorType)
+    Track(tip, { owner = owner, original = point, dockUnit = IsDockUnitOwner(owner) }, anchorType)
 end
 
 local function TrackActionAnchor(tip, owner, anchorType, x, y)

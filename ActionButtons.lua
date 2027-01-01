@@ -65,9 +65,26 @@ local function ForeverLoC(button)
     end
 end
 
-local function FontDefinition(object)
+local function FontDefinition(object, actual)
     local font, size, flags = object:GetFont()
-    return { font = Dock.Fonts.Face("actions",font), size = Dock.Fonts.Size(size, "actions"), flags = Dock.Fonts.Flags("actions", flags) }
+    local face = Dock.Fonts.Face("actions", font)
+    local treatment = Dock.Fonts.Flags("actions", flags, false, face)
+    -- LibActionButton applies its font config via an unguarded SetFont.
+    -- Render Slug only through the guarded owned-label path below.
+    return { font = face, size = Dock.Fonts.Size(size, "actions"), flags = actual and treatment or Dock.Fonts.WithoutSlug(treatment) }
+end
+
+local function ApplyActionFonts(button)
+    for _,item in ipairs({{button.HotKey,NumberFontNormalSmallGray},{button.Count,NumberFontNormal},{button.Name,GameFontHighlightSmallOutline}}) do
+        if item[1] and item[2] then
+            local font=FontDefinition(item[2],true)
+            if Dock.Fonts.HasFlag(font.flags,"SLUG") then
+                Dock.Fonts.ApplyFont(item[1],font.font,font.size,font.flags,"actions")
+            else
+                Dock.Fonts.Shadow(item[1],"actions")
+            end
+        end
+    end
 end
 
 local function ButtonConfig(row, command)
@@ -78,7 +95,7 @@ local function ButtonConfig(row, command)
         flyoutDirection = row.flyoutDirection,
         actionButtonUI = true,
         spellCastVFX = true,
-        hideElements = { macro = hideMacroNames },
+        hideElements = { macro = hideMacroNames, border = row.customBorder or false },
         colors = { range = { 0.65, 0.35, 0.35 } },
         text = {
             hotkey = { font = FontDefinition(NumberFontNormalSmallGray), position = { offsetX = -4, offsetY = -5 } },
@@ -92,8 +109,10 @@ local function RefreshConfig(row, button)
     local showGrid = row == editingRow or not row.hideEmpty or KeybindFrames_InQuickKeybindMode() == true
     if button.config.showGrid ~= showGrid or button.config.flyoutDirection ~= row.flyoutDirection
         or button.config.keyBoundTarget ~= button.fdCommand
+        or button.config.hideElements.border ~= (row.customBorder or false)
         or button.config.hideElements.macro ~= hideMacroNames then
         button:UpdateConfig(ButtonConfig(row, button.fdCommand))
+        ApplyActionFonts(button)
     end
 end
 
@@ -110,6 +129,7 @@ local function PrepareButton(row, holder, number, index, command)
     local button = row.buttons[index]
     if not button then
         button = library:CreateButton(index, name, holder, ButtonConfig(row, command))
+        ApplyActionFonts(button)
         row.buttons[index] = button
         -- LAB 171 disables LoC for non-Retail clients. Forever supplies both the
         -- native active/replacement flags and the duration object consumed by LAB.
@@ -122,7 +142,7 @@ local function PrepareButton(row, holder, number, index, command)
     button:SetAttribute("checkselfcast", true)
     button:SetAttribute("checkfocuscast", true)
     button:SetAttribute("checkmouseovercast", true)
-    if not button.fdTrim then button.fdTrim = Dock.Theme.SkinActionButton(button, 0.64) end
+    if not button.fdTrim then button.fdTrim, button.fdMask = Dock.Theme.SkinActionButton(button, 0.64) end
     button.fdTrim:SetAlpha(0.82)
 
     -- During Blizzard's keybinding mode a plain overlay handles the input. Hovering
@@ -284,6 +304,16 @@ function ActionButtons:Place(holder, number, rect)
     UpdateBindings(row)
     if not row.header:IsShown() then row.header:Show() end
     return true
+end
+
+function ActionButtons:StyleRow(number, style)
+    local row = rows[number]
+    row.customBorder = style ~= "Native"
+    for i = 1, row.count do
+        local button = row.buttons[i]
+        RefreshConfig(row, button)
+        Dock.ActionStyles.Button(button, style)
+    end
 end
 
 function ActionButtons:Release(number)

@@ -212,7 +212,8 @@ function Chat:AdjustMessageFontSize(step)
                 local window = original.native and original.native.windows[frame]
                 if window and window.originalFont then
                     window.originalFont[2] = size
-                    frame:SetFont(Dock.Fonts.Face("chat", window.originalFont[1]), size, Dock.Fonts.Flags("chat", window.originalFont[3]))
+                    local face = Dock.Fonts.Face("chat", window.originalFont[1])
+                    Dock.Fonts.ApplyFont(frame, face, size, Dock.Fonts.Flags("chat", window.originalFont[3], false, face), "chat")
                 end
             end
         end

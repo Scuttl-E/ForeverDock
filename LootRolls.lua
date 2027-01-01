@@ -339,7 +339,17 @@ end
 
 watch:SetScript("OnEvent", Queue)
 
+local function StopSampleDrag(panel)
+    local drag = panel and panel.dragging
+    if not drag then return end
+    panel.dragging = nil
+    panel:StopMovingOrSizing()
+    Dock.SituationalFrames:SetDragHighlight(panel, false)
+    return drag
+end
+
 function Rolls:Apply(settings, geometry)
+    if profile ~= settings then StopSampleDrag(sample) end
     profile, layout = settings, geometry
     profile.lootShared = profile.lootShared or { place = "tooltip", scale = 100, gap = 12, x = 0, y = 0 }
     if profile.lootSeparate and not profile.lootSupport then profile.lootSupport = Dock.CopyPreferences(profile.lootShared) end
@@ -369,37 +379,38 @@ end
 
 local function CreateSample()
     local panel = CreateFrame("Frame", nil, Dock.Canvas)
-    panel:SetFrameStrata("DIALOG")
-    panel:EnableMouse(true)
+    panel:SetFrameStrata("HIGH") -- Below the movable layout settings and toolbar.
     panel:SetMovable(true)
-    panel:RegisterForDrag("LeftButton")
-    Dock.Options:BindLayoutClick(panel, "loot")
-    panel:SetScript("OnDragStart", function(self)
-        if not preview or not Dock:CanEditFloatingOpacity() then return end
-        self.dragging = true
-        Dock.SituationalFrames:SetDragHighlight(self, true)
-        self:StartMoving()
-    end)
-    local function Stop(self)
-        self:StopMovingOrSizing()
-        self.dragging = nil
-        Dock.SituationalFrames:SetDragHighlight(self, false)
+    local function Start(handle)
+        if panel.dragging or not preview or not profile or not Dock:CanEditFloatingOpacity() then return end
+        panel.dragging = { handle = handle, role = preview, profile = profile, config = Config(preview) }
+        Dock.SituationalFrames:SetDragHighlight(panel, true)
+        panel:StartMoving()
     end
-    panel:SetScript("OnHide", function(self) if self.dragging then Stop(self) end end)
-    panel:SetScript("OnDragStop", function(self)
-        if not self.dragging then return end
-        Stop(self)
-        if not preview or not Dock:CanEditFloatingOpacity() then return end
-        local x, y = self:GetLeft(), self:GetBottom()
+    local function Finish(handle)
+        if not panel.dragging or panel.dragging.handle ~= handle then return end
+        local drag = StopSampleDrag(panel)
+        if not preview or preview ~= drag.role or profile ~= drag.profile
+            or Config(preview) ~= drag.config or not Dock:CanEditFloatingOpacity() then return end
+        local x, y = panel:GetLeft(), panel:GetBottom()
         if not Number(x) or not Number(y) then return end
-        local config = Config(preview)
+        local config = drag.config
         local w, step = Dimensions(config)
-        local ratio = self:GetEffectiveScale() / Dock.Canvas:GetEffectiveScale()
+        local ratio = panel:GetEffectiveScale() / Dock.Canvas:GetEffectiveScale()
         config.place = "custom"
         config.x = math.floor(x * ratio - (Dock.Canvas:GetWidth() - w) / 2 + 0.5)
         config.y = math.floor(y * ratio - (Dock.Canvas:GetHeight() - step) / 2 + 0.5)
         Dock.Options:Refresh(profile)
-    end)
+    end
+    local function BindHandle(handle)
+        handle:EnableMouse(true)
+        handle:RegisterForDrag("LeftButton")
+        handle:SetScript("OnDragStart", Start)
+        handle:SetScript("OnDragStop", Finish)
+        handle:SetScript("OnHide", function() StopSampleDrag(panel) end)
+        Dock.Options:BindLayoutClick(handle, "loot")
+    end
+    BindHandle(panel)
     panel.rows = {}
     for index, icon in ipairs({ 135274, 132775, 133345 }) do
         local row = CreateFrame("Frame", nil, panel)
@@ -418,6 +429,10 @@ local function CreateSample()
     end
     local receipt = CreateFrame("Frame", nil, panel)
     panel.receipt = receipt
+    -- The received toast may sit beyond the root's rectangle (or in a new
+    -- column). Give just that card its own handle; move the same root and
+    -- leave the blank gap, layout geometry, and live loot frames untouched.
+    BindHandle(receipt)
     Dock.Theme.PaintPanel(receipt)
     local icon = receipt:CreateTexture(nil, "ARTWORK")
     icon:SetTexture(132775)
@@ -434,6 +449,7 @@ local function CreateSample()
 end
 
 function Rolls:SetPreview(role)
+    if preview ~= role then StopSampleDrag(sample) end
     preview = role
     self:RefreshPreview()
 end

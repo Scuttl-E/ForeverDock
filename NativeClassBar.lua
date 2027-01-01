@@ -4,6 +4,9 @@ local NativeClassBar = {}
 Dock.NativeClassBar = NativeClassBar
 
 local anchor, totemContent, stock, kind, mouseEnabled
+local status
+local isSecret = issecretvalue or function() return false end
+function NativeClassBar:Status() return status end
 local petButtons, petArt, totemFrames = {}, {}, {}
 local totemNames = {
     "MultiCastSummonSpellButton", "MultiCastSlotButton1", "MultiCastSlotButton2",
@@ -12,7 +15,11 @@ local totemNames = {
 }
 
 local function Available(frame)
-    return frame and not (frame.IsForbidden and frame:IsForbidden())
+    if isSecret(frame) or not frame then return false end
+    local forbidden = frame.IsForbidden and frame:IsForbidden()
+    if isSecret(forbidden) or forbidden then return false end
+    local allowed = not frame.CanChangeProtectedState or frame:CanChangeProtectedState()
+    return not isSecret(allowed) and allowed == true
 end
 
 local function SetPoints(frame, points)
@@ -106,46 +113,59 @@ end
 
 function NativeClassBar:Apply(request, layout)
     if InCombatLockdown() then return nil, "Class controls can be positioned after combat." end
+    status = nil
     local bar, rect
     if request == "pet" then
         bar, rect = PetActionBar, layout.wideClassControls
     elseif request == "totem" then
         bar, rect = MultiCastActionBarFrame, layout.auras
     end
-    if stock and (stock ~= bar or kind ~= request or not rect) then self:Relinquish() end
-    if not rect or not Available(bar) then return true end
+    if stock and (stock ~= bar or kind ~= request or not rect) then
+        local restored, reason = self:Relinquish()
+        if not restored then return nil, reason end
+    end
+    if not rect or not bar then return true end
+    local fallback = request == "pet" and "WoW keeps its pet command bar in the original position."
+        or "WoW keeps its totem command bar in the original position."
+    if not Available(bar) then status = fallback; return true end
     if not anchor then
         anchor = CreateFrame("Frame", nil, Dock.Canvas)
         anchor:EnableMouse(false)
     end
     Dock.Place(anchor, rect)
     if not stock then
-        if request == "pet" then
-            if not ClaimPet(bar) then return true end
-        elseif not ClaimTotems(bar) then return true end
-        stock, kind = bar, request
-        -- A visible native root can otherwise intercept clicks at its old location.
-        mouseEnabled = bar:IsMouseEnabled()
+        -- Publish the receipt before Claim mutates any child/art. A partial
+        -- native ownership failure can then restore every already-moved child.
+        stock, kind, mouseEnabled = bar, request, bar:IsMouseEnabled()
+        local claim = request == "pet" and ClaimPet or ClaimTotems
+        local ok, claimed = pcall(claim,bar)
+        if not ok or not claimed then
+            local restored, reason = self:Relinquish()
+            status = fallback
+            if not restored then return nil, reason end
+            return true
+        end
         if mouseEnabled then bar:EnableMouse(false) end
     end
-    if kind == "pet" then
-        PlacePet(rect)
-        self.frame = stock
-    else
-        PlaceTotems(rect)
-        self.frame = totemContent
+    local ok = pcall(kind == "pet" and PlacePet or PlaceTotems,rect)
+    if not ok then
+        local restored, reason = self:Relinquish()
+        status = fallback
+        if not restored then return nil, reason end
+        return true
     end
+    self.frame = kind == "pet" and stock or totemContent
     self.area = rect
     return true
 end
 
 function NativeClassBar:Relinquish()
-    if not stock then return true end
+    if not stock then status = nil; return true end
     if InCombatLockdown() then return nil, "Class controls can be restored after combat." end
     for _, state in ipairs(petButtons) do
         local button = state.button
         local current = Dock.ReadNativePoints(button)
-        if not current or (current[1] and current[1][2] == anchor) then SetPoints(button, state.points) end
+        if not current or #current == 0 or (current[1] and current[1][2] == anchor) then SetPoints(button, state.points) end
         if button:GetScale() == state.appliedScale then button:SetScale(state.scale) end
     end
     for texture, alpha in pairs(petArt) do
@@ -153,11 +173,12 @@ function NativeClassBar:Relinquish()
     end
     for _, child in ipairs(totemFrames) do
         if child.frame:GetParent() == totemContent then
-            MoveTotemChild(child.frame, totemContent, stock, Dock.ReadNativePoints(child.frame) or child.points)
+            local points = Dock.ReadNativePoints(child.frame)
+            MoveTotemChild(child.frame, totemContent, stock, points and #points > 0 and points or child.points)
         end
     end
     if mouseEnabled and not stock:IsMouseEnabled() then stock:EnableMouse(true) end
     petButtons, petArt, totemFrames = {}, {}, {}
-    self.frame, self.area, stock, kind, mouseEnabled = nil, nil, nil, nil, nil
+    self.frame, self.area, stock, kind, mouseEnabled, status = nil, nil, nil, nil, nil, nil
     return true
 end

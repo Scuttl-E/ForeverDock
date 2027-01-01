@@ -40,6 +40,7 @@ local palettes = {
         text = { 0.96, 0.90, 0.86 },
         highlight = { 0.99, 0.82, 0.75 },
         accent = { 0.86, 0.37, 0.26 },
+        actionTrim = { 138/255, 126/255, 125/255 }, -- Deck piping highlight
         shade = { 0.24, 0.10, 0.09 },
     },
     sunstone = {
@@ -77,6 +78,7 @@ function Theme.SetTexture(region, asset, ...)
 end
 
 function Theme.GetColor(role, r, g, b, a)
+    if role == "actionTrim" and not palettes[activeTheme].actionTrim then role = "accent" end
     local color = activeTheme ~= "oak" and (palettes[activeTheme][role] or neutralColors[role])
     if color then return color[1], color[2], color[3], color[4] or a end
     return r, g, b, a
@@ -377,6 +379,7 @@ function Theme.MaskActionTextures(frame)
             region:AddMaskTexture(mask)
         end
     end
+    return mask
 end
 
 local function ShapeCooldown(cooldown, red, alpha)
@@ -387,7 +390,7 @@ end
 
 function Theme.SkinActionButton(button, swipeAlpha)
     local trim = Theme.ButtonTrim(button)
-    Theme.MaskActionTextures(button)
+    local mask = Theme.MaskActionTextures(button)
     -- Cooldown widgets draw their own sweep independently of the icon textures.
     ShapeCooldown(button.cooldown, 0, swipeAlpha)
     if button.lossOfControlCooldown then
@@ -397,7 +400,7 @@ function Theme.SkinActionButton(button, swipeAlpha)
         -- The charge indicator uses the moving edge with its swipe disabled.
         ShapeCooldown(button.chargeCooldown)
     end
-    return trim
+    return trim, mask
 end
 
 local function BuildButton(parent, secureTemplate, name, group)
@@ -596,22 +599,56 @@ function Theme.DockToggle(parent, secureTemplate)
 end
 
 -- The on and off plates share the same silhouette and metal bevel.
+-- Switches use a semantic color pair in every theme. Giving each native
+-- button-state texture the selected artwork avoids an ARTWORK-layer overlay
+-- competing with normal, pushed, disabled or highlight textures. Do not put
+-- these four regions in the theme texture registry: a theme refresh must not
+-- recolor or replace the red/black state. The grip and label stay theme-owned.
+local switchOff = media .. "dreadforged\\ControlPlate.tga"
+local switchOn = media .. "dreadforged\\SwitchOn.tga"
+
+local function PaintSwitchArt(button, selected)
+    local asset = selected and switchOn or switchOff
+    if not button.switchArt then
+        button:SetNormalTexture(asset)
+        button:SetPushedTexture(asset)
+        button:SetDisabledTexture(asset)
+        button:SetHighlightTexture(asset, "ADD")
+        button.switchArt = { button:GetNormalTexture(), button:GetPushedTexture(),
+            button:GetDisabledTexture(), button:GetHighlightTexture() }
+        local normal, pushed, disabled, highlight = unpack(button.switchArt)
+        normal:SetVertexColor(1, 1, 1, 1)
+        pushed:SetVertexColor(0.84, 0.84, 0.84, 1)
+        disabled:SetVertexColor(0.70, 0.70, 0.70, 1)
+        highlight:SetVertexColor(1, 1, 1, 0.12)
+    elseif button.switchAsset ~= asset then
+        for _, region in ipairs(button.switchArt) do region:SetTexture(asset) end
+    end
+    button.switchAsset = asset
+end
+
+local function PaintSwitchAvailability(button)
+    local alpha = button:IsEnabled() and 1 or 0.66
+    button.switchThumb:SetAlpha(alpha)
+    button:GetFontString():SetAlpha(alpha)
+end
+
 function Theme.ComponentSwitch(parent)
-    local button = BuildSkinnedButton(parent, controlPlate)
-    local fill = button:CreateTexture(nil, "ARTWORK")
-    fill:SetAllPoints(button)
-    Theme.SetTexture(fill, media .. "SwitchOn.tga")
-    fill:Hide()
-    button.selectionFill = fill
+    local button = BuildButton(parent)
     local thumb = button:CreateTexture(nil, "OVERLAY", nil, -1)
     thumb:SetSize(14, 18)
     Theme.SetTexture(thumb, media .. "SwitchGrip.tga")
     button.switchThumb = thumb
+    button:HookScript("OnEnable", PaintSwitchAvailability)
+    button:HookScript("OnDisable", PaintSwitchAvailability)
+    Theme.SetSwitch(button, false)
     return button
 end
 
 function Theme.SetSwitch(button, selected)
-    button.selectionFill:SetShown(selected)
+    selected = not not selected
+    PaintSwitchArt(button, selected)
+    PaintSwitchAvailability(button)
     local side = selected and "RIGHT" or "LEFT"
     local thumb = button.switchThumb
     thumb:ClearAllPoints()

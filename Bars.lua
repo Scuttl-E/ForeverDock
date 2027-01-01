@@ -503,6 +503,15 @@ local function Place(row, rect, role, battleCondition)
     return true
 end
 
+function Bars:RefreshStyles(settings)
+    for _, row in ipairs(rows) do
+        if row.role then
+            local key = row.role == "center" and "actionStyle" or "situationalStyle"
+            Dock.ActionButtons:StyleRow(row.number, Dock.ActionStyles.Get(settings, key))
+        end
+    end
+end
+
 function Bars:Apply(layout, settings)
     if InCombatLockdown() then return nil, "Action bar changes can be applied after combat." end
     local split = settings.healingBarEnabled == true
@@ -541,6 +550,7 @@ function Bars:Apply(layout, settings)
             if not ok then return nil, reason end
         end
     end
+    self:RefreshStyles(settings)
     return self:ApplyVisibility(settings.appearance)
 end
 

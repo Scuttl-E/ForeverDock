@@ -155,7 +155,7 @@ function Timers:IncludeBounds(settings, role, height, include)
             and followers[(settings.timerVisibility or {})[key]] == role
             and (saved.anchor or "layout") == "layout" then
             local heightPercent = known[key].group == "swings" and
-                SizePercent(saved.height, saved.nativeStyle and 70 or limits.height[1], limits.height[2]) or 100
+                SizePercent(saved.height, (settings.cooldownStyle == "Native" or saved.nativeStyle) and 70 or limits.height[1], limits.height[2]) or 100
             local size = (iconSizes[key] or 20) * heightPercent / 100
                 * SizePercent(saved.scale, self.ScaleRange[1], self.ScaleRange[2]) / 100
             include(height / 2 + dy + (saved.y - height / 2) * factor, size * factor)
@@ -206,7 +206,7 @@ end
 -- Both editor modes use inert artwork. Only Blizzard runs the swing clock.
 local swings, failed = {}, {}
 
-local function SwingView(parent, native, display)
+local function SwingView(parent, native, display, style)
     local view = CreateFrame("Frame", nil, parent)
     view:Hide()
     view:SetAllPoints(parent)
@@ -239,14 +239,32 @@ local function SwingView(parent, native, display)
         label:SetPoint("LEFT", 10, 0)
         time:SetPoint("RIGHT", -10, 0)
     else
-        local mask = Dock.Theme.Backdrop(view, "meter")
-        bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
-        bar:GetStatusBarTexture():AddMaskTexture(mask)
-        bar:SetStatusBarColor(0.65, 0.42, 0.18, 0.9)
+        local pip
+        if style and style ~= "Native" then
+            local well = view:CreateTexture(nil, "BACKGROUND")
+            well:SetAllPoints()
+            well:SetColorTexture(.035,.03,.025,.95)
+            bar:SetStatusBarTexture("ui-swingtimerbar-filling-" .. display.key:lower())
+            pip = Dock.ActionStyles.Timer(view, style)
+        else
+            local mask = Dock.Theme.Backdrop(view, "meter")
+            bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+            bar:GetStatusBarTexture():AddMaskTexture(mask)
+            bar:SetStatusBarColor(0.65, 0.42, 0.18, 0.9)
+        end
         local function Fit(_, w, h)
+            if not Number(w) or not Number(h) then return end
             bar:ClearAllPoints()
-            bar:SetPoint("TOPLEFT", view, "TOPLEFT", w / 128, -h / 8)
-            bar:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -w / 128, h / 8)
+            if pip then
+                bar:SetPoint("TOPLEFT", view, 1, -1)
+                bar:SetPoint("BOTTOMRIGHT", view, -1, 1)
+                local size = math.max(1,h-3)
+                pip:SetSize(style == "Classic" and math.min(size*.7,12) or 1.4, size)
+                Dock.ActionStyles.Border(bar, bar, style, true)
+            else
+                bar:SetPoint("TOPLEFT", view, "TOPLEFT", w / 128, -h / 8)
+                bar:SetPoint("BOTTOMRIGHT", view, "BOTTOMRIGHT", -w / 128, h / 8)
+            end
             -- Only addon-owned swing artwork is adapted for very small sizes.
             -- Do not inspect protected/dynamic text or resize the native font.
             local narrow = Timers:SwingDimension(display.key, "width") < 85 or Timers:SwingDimension(display.key, "height") < 70
@@ -266,23 +284,17 @@ local function SwingView(parent, native, display)
 end
 
 function Timers:SwingStyle(key)
-    if not self:HasLayout(key) or profile.timerLayouts[key].nativeStyle then return "WoW" end
+    if not profile or profile.cooldownStyle == "Native" then return "WoW" end
+    if not profile.cooldownStyle and (not self:HasLayout(key) or profile.timerLayouts[key].nativeStyle) then return "WoW" end
     local frame = _G[known[key].frame]
     if frame and (failed[frame] or not frame.StatusBar or not frame.StatusBar.TimeLabel) then return "fallback" end
     return "ForeverDock"
 end
 
-function Timers:SetSwingStyle(key, native)
-    if not Dock:CanEditFloatingOpacity() or not self:HasLayout(key) or known[key].group ~= "swings" then return end
-    local frame = _G[known[key].frame]
-    if frame then failed[frame] = nil end
-    profile.timerLayouts[key].nativeStyle = native or nil
-    self:Refresh()
-end
-
 local function CopySwing(view)
     local source = view:GetParent().StatusBar
     -- Pass values straight to display widgets, including restricted combat values.
+    view.bar:SetMinMaxValues(source:GetMinMaxValues())
     view.bar:SetValue(source:GetValue())
     view.time:SetText(source.TimeLabel:GetText())
     local r, g, b = source.TimeLabel:GetTextColor()
@@ -300,14 +312,20 @@ local function SyncSwing(view)
 end
 
 local function CreateLiveSwing(frame, display)
-    local view = SwingView(frame, false, display)
+    local view = SwingView(frame, false, display, profile.cooldownStyle)
     view:SetIgnoreParentAlpha(true)
     view:SetScript("OnUpdate", SyncSwing)
     return view
 end
 
 local function ShowSwing(frame, display, enabled, hidden, opacity)
-    local view = swings[frame]
+    local style = profile.cooldownStyle or "legacy"
+    local cache = swings[frame] or {}
+    swings[frame] = cache
+    for name, other in pairs(cache) do
+        if name ~= style then other:Hide() end
+    end
+    local view = cache[style]
     if not enabled or Timers:SwingStyle(display.key) ~= "ForeverDock" then
         if view then view:Hide() end
         return false
@@ -317,7 +335,7 @@ local function ShowSwing(frame, display, enabled, hidden, opacity)
         local ok, result = pcall(CreateLiveSwing, frame, display)
         if not ok then failed[frame] = true return false end
         view = result
-        swings[frame] = view
+        cache[style] = view
     end
     if hidden then
         view:Hide()
@@ -334,8 +352,8 @@ local function PaintSwing(body, display, frame, width, height)
     body:SetSize(width, height)
     local native = Timers:SwingStyle(display.key) ~= "ForeverDock"
     if body.swing then body.swing:Hide() end
-    local key = native and "wowSample" or "dockSample"
-    local view = body[key] or SwingView(body, native, display)
+    local key = native and "wowSample" or (profile.cooldownStyle or "dock").."Sample"
+    local view = body[key] or SwingView(body, native, display, profile.cooldownStyle)
     body[key], body.swing = view, view
     view.bar:SetValue(0.62)
     view.time:SetText("1.2")
@@ -462,7 +480,9 @@ local function PaintSample(preview, display, frame)
         item:ClearAllPoints()
         item:SetPoint("TOPLEFT", body, "TOPLEFT", data.x, -data.y)
         item:SetSize(width, height)
+        Dock.ActionStyles.Border(item, item, Dock.ActionStyles.Get(profile, "cooldownStyle"), bar)
         item.icon:SetTexture(data.icon)
+        Dock.ActionStyles.Crop(item.icon, bar and "Native" or Dock.ActionStyles.Get(profile, "cooldownStyle"))
         item.icon:SetSize(height - 4, height - 4)
         local isBar = bar
         item.fill:SetShown(isBar)
@@ -555,7 +575,6 @@ local function ShowPreview(display, frame, x, y, scale)
         preview = CreateFrame("Frame", nil, Dock.Canvas)
         previews[key] = preview
         preview.key = key
-        preview:SetFrameStrata("DIALOG")
         preview:SetClampedToScreen(true)
         preview:EnableMouse(true)
         preview:RegisterForDrag("LeftButton")
@@ -582,6 +601,10 @@ local function ShowPreview(display, frame, x, y, scale)
         resize:SetScript("OnDragStop", function() StopPreviewDrag(preview, true) end)
         preview:Hide()
     end
+    -- Lower only the layout-editor sample; the standalone timer preview
+    -- keeps its existing DIALOG priority over the main options window.
+    local strata=layoutPreview and "HIGH" or "DIALOG"
+    if preview:GetFrameStrata()~=strata then preview:SetFrameStrata(strata) end
     if preview.drag then return end
     if display.group == "swings" or not preview:IsShown() or preview.source ~= frame or preview.dirty then
         PaintSample(preview, display, frame)
@@ -617,7 +640,7 @@ end
 
 function Timers:SetLayout(key, enabled)
     if not Dock:CanEditFloatingOpacity() or not known[key] or not profile then return false end
-    if enabled and not self:HasLayout(key) then profile.timerLayouts[key] = {}
+    if enabled and not self:HasLayout(key) then profile.timerLayouts[key] = { nativeStyle = not profile.cooldownStyle or nil }
     elseif not enabled then profile.timerLayouts[key] = nil end
     if not enabled and selectedPreview == key then selectedPreview = nil end
     self:Apply()
@@ -763,6 +786,10 @@ end
 function Timers:Init(settings)
     profile = settings
     if type(settings.timerLayouts) ~= "table" then settings.timerLayouts = {} end
+    if settings.cooldownStyle ~= "Native" and settings.cooldownStyle ~= "Classic" and settings.cooldownStyle ~= "Modern" then
+        settings.cooldownStyle = nil
+        if not self:HasLegacyStyle() then settings.cooldownStyle = "Native" end
+    end
     local saved = type(settings.timerVisibility) == "table" and settings.timerVisibility or {}
     rules = {}
     for key in pairs(known) do
@@ -784,6 +811,31 @@ end
 
 local function MarkSamplesDirty()
     for _, sample in pairs(previews) do sample.dirty = true end
+end
+
+-- Old profiles could mix native and custom swings. Respect those choices
+-- until either shared selector is used, including a deliberate Native choice.
+function Timers:HasLegacyStyle()
+    if not profile or profile.cooldownStyle then return false end
+    for _, display in ipairs(self.displays) do
+        if display.group == "swings" and self:HasLayout(display.key)
+            and not profile.timerLayouts[display.key].nativeStyle then return true end
+    end
+    return false
+end
+
+function Timers:SetStyle(value)
+    if value ~= "Native" and value ~= "Classic" and value ~= "Modern" then return end
+    if not Dock:CanEditFloatingOpacity() or not profile then return end
+    profile.cooldownStyle = value
+    for _, display in ipairs(self.displays) do
+        local saved = profile.timerLayouts[display.key]
+        if display.group == "swings" and type(saved) == "table" then saved.nativeStyle = nil end
+    end
+    failed = {}
+    MarkSamplesDirty()
+    if value == "Native" then Dock.ActionStyles.ClearViewers() end
+    self:Apply()
 end
 
 function Timers.QueueRefresh()
@@ -818,8 +870,13 @@ function Timers:Refresh()
             local hide = Previewing(display.key) or (mode and (not cooldown or not preview)
                 and not ((mode == "enemy" and offenseVisible) or (mode == "friendly" and healingVisible)))
             local opacity = self:GetOpacity(display.key) / 100
-            if not cooldown then
-                local enabled = self:HasLayout(display.key)
+            if cooldown then
+                -- A restricted or changed Blizzard viewer must never interrupt the
+                -- visibility pass for another display or prevent native fallback.
+                pcall(Dock.ActionStyles.Viewer, frame, Dock.ActionStyles.Get(profile, "cooldownStyle"),
+                    display.key=="bars", Timers.QueueRefresh)
+            else
+                local enabled = (self:HasLayout(display.key) or Dock.ActionStyles.Get(profile, "cooldownStyle") ~= "Native")
                     and not (EditModeManagerFrame and EditModeManagerFrame.editModeActive)
                     and not (frame.IsForbidden and frame:IsForbidden())
                 if ShowSwing(frame, display, enabled, hide, opacity) then hide = true end
@@ -837,7 +894,7 @@ function Timers:Refresh()
 end
 
 function Timers:Apply()
-    if not next(rules) and not next(profile.timerLayouts) then
+    if not next(rules) and not next(profile.timerLayouts) and Dock.ActionStyles.Get(profile, "cooldownStyle") == "Native" then
         self:Relinquish()
         return
     end
@@ -883,7 +940,10 @@ function Timers:Relinquish()
         RestorePoint(frame, original)
         owned[frame] = nil
     end
-    for _, view in pairs(swings) do view:Hide() end
+    Dock.ActionStyles.ClearViewers()
+    for _, cache in pairs(swings) do
+        for _, view in pairs(cache) do view:Hide() end
+    end
     for frame, mask in pairs(masks) do Unmask(frame, mask) end
     return true
 end

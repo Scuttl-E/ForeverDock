@@ -43,6 +43,7 @@ function Dock.Defaults.New()
     settings.situationalPlayerVisibility = "either"
     settings.situationalEnemyVisibility = "offense"
     settings.situationalFriendlyVisibility = "healing"
+    Dock.FrameExtras:Defaults(settings)
     settings.theme = Dock.Theme.Default
     settings.appearance = { center = { base = 100, rules = {} } }
     for _, group in ipairs(Dock.Appearance.Groups) do
