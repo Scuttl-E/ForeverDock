@@ -536,6 +536,7 @@ local function NewAuraSwipe(parent, icon)
     clock:SetDrawEdge(false)
     clock:SetDrawBling(false)
     clock:SetHideCountdownNumbers(true)
+    Dock.ActionStyles.AuraClock(clock, .65)
     return clock
 end
 

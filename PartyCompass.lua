@@ -501,7 +501,7 @@ function Compass:SetClassColours(enabled)
     self:RefreshTheme()
 end
 
--- Blizzard's flat and grouped raid layouts reuse frames as the roster changes.
+-- Blizzard reuses compact party and raid member frames as the roster changes.
 -- Only add artwork, never replace a frame script or change its unit or clicks.
 -- Each family occupies a fixed slot from right to left. Group versions and
 -- individual ranks count towards the same coverage. Ignore passive area auras.
@@ -517,6 +517,9 @@ local raidBuffs = {
 }
 local buffEvents, raidSlots, dirty = nil, {}, {}
 local buffIDs, buffNames, families = {}, {}, nil
+local groupMode, fullScan, settleAt, raidElapsed = nil, false, nil, 0
+local nextFlat = 41
+local unitEvents = {UNIT_AURA=true, UNIT_FLAGS=true, UNIT_CONNECTION=true, UNIT_IN_RANGE_UPDATE=true}
 
 function Compass:HasRaidBuffs()
     return raidBuffs[ReadText(select(2, UnitClass("player")))] ~= nil
@@ -536,6 +539,8 @@ end
 local function InitRaidBuffs(class)
     families = raidBuffs[class]
     IndexBuffs()
+    -- Member1..5 are the compact party's real member buttons, not the portrait or pet frames.
+    for i = 1, 5 do raidSlots[i] = {name="CompactPartyFrameMember" .. i, party=true} end
     for i = 1, 40 do
         raidSlots[#raidSlots+1] = {name="CompactRaidFrame" .. i}
         raidSlots[#raidSlots+1] = {name="CompactRaidGroup" .. math.ceil(i/5) .. "Member" .. ((i-1)%5+1)}
@@ -566,36 +571,109 @@ local function ReadBuffs(unit, textures)
     return true
 end
 
-local function RaidUnit(frame)
-    if not frame then return end
+local function RaidUnit(frame, slot, partyPreview)
+    if not frame or (frame.IsForbidden and frame:IsForbidden()) then return end
+    if slot.party and (isSecret(partyPreview) or partyPreview) then return end
+    local frameType = frame.frameType
+    if isSecret(frameType) or frameType == "raidFake" then return end
     local visible = frame:IsVisible()
-    if isSecret(visible) or not visible then return end
-    if isSecret(frame.displayedUnit) then return end
+    if isSecret(visible) or not visible or isSecret(frame.displayedUnit) then return end
     local unit = ReadText(frame.displayedUnit) or ReadText(frame.unit)
-    if unit and unit:match("^raid%d+$") then return unit end
-    if unit == "player" then return unit end
+    if not unit then return end
+    if groupMode == "raid" then
+        if unit:match("^raid%d+$") then return unit end
+    elseif slot.party and (unit == "player" or unit:match("^party[1-4]$")) then
+        return unit
+    end
+end
+
+local function ClearSlot(slot)
+    if slot.icons then for _, icon in ipairs(slot.icons) do icon:Hide() end end
+    if slot.textures then wipe(slot.textures) end
+    slot.unit, slot.restricted = nil, nil
+end
+
+-- The native power bar is a higher-level child (not a texture on the unit
+-- button). A larger texture sublayer on the button cannot draw above it.
+local function EnsureBuffArtwork(slot, frame)
+    if InCombatLockdown() then return end
+    local health, power = frame.healthBar, frame.powerBar
+    if isSecret(health) or isSecret(power) then return end
+    if (health and health.IsForbidden and health:IsForbidden())
+        or (power and power.IsForbidden and power:IsForbidden()) then return end
+    local baseLevel = frame:GetFrameLevel()
+    local powerLevel = baseLevel
+    if power then powerLevel = power:GetFrameLevel() end
+    if isSecret(baseLevel) or isSecret(powerLevel) or type(baseLevel) ~= "number"
+        or type(powerLevel) ~= "number" then return end
+    local level = math.max(baseLevel, powerLevel) + 1
+
+    -- Track the health area's lower edge; WoW moves it up when resources are
+    -- enabled (including healer-only bars), so the mana stays unobscured.
+    local anchor = health or frame
+    local pad = health and 1 or 2
+    local size = #families >= 4 and 10 or 13
+    local width = frame:GetWidth()
+    if not isSecret(width) and type(width) == "number" and width > 0 then
+        size = math.max(1, math.min(size, math.floor((width - 3) / #families) - 1))
+    end
+    local height = anchor:GetHeight()
+    if not isSecret(height) and type(height) == "number" and height > 0 then
+        size = math.max(1, math.min(size, math.floor(height) - 2*pad))
+    end
+
+    if not slot.icons then
+        -- Artwork only: never alter the level, visibility, scripts or clicks
+        -- of a native frame. Keep this child in the native frame's strata.
+        local host = CreateFrame("Frame", nil, frame)
+        host:SetAllPoints(frame)
+        host:EnableMouse(false)
+        if host.SetMouseClickEnabled then host:SetMouseClickEnabled(false) end
+        if host.SetMouseMotionEnabled then host:SetMouseMotionEnabled(false) end
+        slot.host, slot.icons, slot.textures = host, {}, {}
+        for index = 1, #families do
+            local icon = host:CreateTexture(nil, "OVERLAY", nil, 7)
+            icon:SetTexCoord(.07, .93, .07, .93)
+            icon:Hide()
+            slot.icons[index] = icon
+        end
+    end
+
+    -- Recheck the layer and geometry on the existing tick; only mutate our
+    -- own artwork when the native layout actually changes, out of combat.
+    local hostLevel = slot.host:GetFrameLevel()
+    if not isSecret(hostLevel) and hostLevel ~= level then slot.host:SetFrameLevel(level) end
+    if slot.anchor ~= anchor or slot.size ~= size then
+        for index, icon in ipairs(slot.icons) do
+            icon:SetSize(size, size)
+            icon:ClearAllPoints()
+            icon:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT", -pad - (index-1)*(size+1), pad)
+        end
+        slot.anchor, slot.size = anchor, size
+    end
 end
 
 local function UpdateRaidBuffs(force)
-    for _, slot in ipairs(raidSlots) do
-        local frame = _G[slot.name]
-        local unit = RaidUnit(frame)
-        if unit and not slot.icons and not InCombatLockdown() then
-            slot.icons, slot.textures = {}, {}
-            local size = #families >= 4 and 10 or 13
-            local width = frame:GetWidth()
-            if not isSecret(width) and type(width) == "number" and width > 0 then
-                size = math.max(6, math.min(size, math.floor((width - 3) / #families) - 1))
-            end
-            for index = 1, #families do
-                local icon = frame:CreateTexture(nil, "OVERLAY", nil, 7)
-                icon:SetSize(size, size)
-                icon:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -2 - (index-1)*(size+1), 2)
-                icon:SetTexCoord(.07, .93, .07, .93)
-                icon:Hide()
-                slot.icons[index] = icon
-            end
+    if groupMode == "raid" then
+        -- Blizzard draws from one numbered pool for members, pets and targets.
+        -- The 40th raid member can be bound to a frame numbered above 40.
+        while _G["CompactRaidFrame" .. nextFlat] do
+            raidSlots[#raidSlots+1] = {name="CompactRaidFrame" .. nextFlat}
+            nextFlat = nextFlat + 1
         end
+    end
+    local edit = EditModeManagerFrame
+    local preview = edit and edit.ArePartyFramesForcedShown and edit:ArePartyFramesForcedShown()
+    for i = 1, groupMode == "raid" and #raidSlots or 5 do
+        local slot = raidSlots[i]
+        local frame = _G[slot.name]
+        if frame ~= slot.frame then
+            ClearSlot(slot)
+            slot.frame, slot.host, slot.icons, slot.textures = frame, nil, nil, nil
+            slot.anchor, slot.size = nil, nil
+        end
+        local unit = RaidUnit(frame, slot, preview)
+        if unit then EnsureBuffArtwork(slot, frame) end
         if slot.icons and (force or unit ~= slot.unit or dirty[unit]) then
             slot.unit = unit
             wipe(slot.textures)
@@ -612,47 +690,64 @@ end
 
 local function StopRaidBuffs()
     buffEvents:SetScript("OnUpdate", nil)
-    buffEvents:UnregisterEvent("UNIT_AURA")
+    for event in pairs(unitEvents) do buffEvents:UnregisterEvent(event) end
+    groupMode, fullScan, settleAt, raidElapsed = nil, false, nil, 0
     wipe(dirty)
-    for _, slot in ipairs(raidSlots) do
-        slot.unit, slot.restricted = nil, nil
-        if slot.icons then for _, icon in ipairs(slot.icons) do icon:Hide() end end
-    end
+    for _, slot in ipairs(raidSlots) do ClearSlot(slot) end
 end
 
 function Compass:DiagnoseRaidBuffs(report)
     if not buffEvents or not buffEvents:IsEventRegistered("UNIT_AURA") then return end
     local visible, shown, restricted = 0, 0, 0
     for _, slot in ipairs(raidSlots) do
-        if RaidUnit(_G[slot.name]) then
+        if slot.unit then
             visible = visible + 1
             if slot.textures and next(slot.textures) then shown = shown + 1 end
             if slot.restricted then restricted = restricted + 1 end
         end
     end
-    report(("Raid frames %d / with my buffs %d / restricted scans %d"):format(visible, shown, restricted))
+    report(("Raid-style frames %d / with my buffs %d / restricted scans %d"):format(visible, shown, restricted))
 end
 
-local raidElapsed = 0
 local function TickRaidBuffs(_, delta)
     raidElapsed = raidElapsed + delta
     if raidElapsed < .25 then return end
     raidElapsed = 0
-    UpdateRaidBuffs(false)
+    -- One follow-up after the native roster and aura data have had a chance to settle.
+    -- No periodic aura scans and no retained record of casts.
+    if settleAt and GetTime() >= settleAt then fullScan, settleAt = true, nil end
+    UpdateRaidBuffs(fullScan)
+    fullScan = false
 end
 
 local function RaidChanged(self, event, unit)
-    if event == "UNIT_AURA" then
+    if unitEvents[event] then
         unit = ReadText(unit)
-        if unit then dirty[unit] = true end
+        if unit and (unit == "player" or unit:match("^party[1-4]$") or unit:match("^raid%d+$")) then
+            dirty[unit] = true
+            if groupMode == "raid" and unit == "player" then
+                local index = UnitInRaid("player")
+                if not isSecret(index) and type(index) == "number" then dirty["raid"..index] = true end
+            end
+        end
         return
     end
     if event == "SPELLS_CHANGED" then IndexBuffs() end
-    local raid = IsInRaid()
-    if isSecret(raid) or not raid then StopRaidBuffs() return end
-    self:RegisterEvent("UNIT_AURA")
-    self:SetScript("OnUpdate", TickRaidBuffs)
-    UpdateRaidBuffs(true)
+    local grouped, raid = IsInGroup(), IsInRaid()
+    if isSecret(grouped) or isSecret(raid) or not grouped then
+        if groupMode then StopRaidBuffs() end
+        return
+    end
+    local mode = raid and "raid" or "party"
+    if mode ~= groupMode then
+        if groupMode then StopRaidBuffs() end
+        groupMode = mode
+        for name in pairs(unitEvents) do self:RegisterEvent(name) end
+        self:SetScript("OnUpdate", TickRaidBuffs)
+    elseif not event then
+        return -- Unrelated options refreshed; nothing changed for the buff indicators.
+    end
+    fullScan, settleAt = true, GetTime() + 1
 end
 
 local function RefreshRaidBuffs()
@@ -674,6 +769,9 @@ local function RefreshRaidBuffs()
     buffEvents:RegisterEvent("SPELLS_CHANGED")
     buffEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
     buffEvents:RegisterEvent("PLAYER_REGEN_ENABLED")
+    buffEvents:RegisterEvent("PLAYER_DEAD")
+    buffEvents:RegisterEvent("PLAYER_ALIVE")
+    buffEvents:RegisterEvent("PLAYER_UNGHOST")
     RaidChanged(buffEvents)
 end
 

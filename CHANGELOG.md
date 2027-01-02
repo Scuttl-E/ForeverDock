@@ -1,3 +1,11 @@
+## 0.5.0 Beta 25
+
+- **Class abilities and cooldown artwork:** Refined Classic and Modern cooldown graphics across action bars, class abilities, forms and auras for better visibility. Reduced sweep opacity on Essential, Utility and Tracked Buff icons, making active abilities such as Paladin seals easier to identify without losing countdowns, stacks or charge indicators. Native-style cooldowns remain unchanged.
+- **Nameplates:** Added optional permanent NPC service icons for flight masters, vendors, trainers and more. Buffs and debuffs have independent horizontal and vertical positioning. Refined boss classification icons and level presentation, improved styling consistency and performance when nameplates appear, update or are reused in combat, and corrected combat-entry level and conditional health-bar visibility. Added automatic friendly-player names-only mode for dungeons and raids, restoring normal preferences outside instances. Your selected nameplate font also carries over to supported native nameplates in dungeons and raids, with protected size and effects remaining under WoW's control.
+- **Expanded party and raid functionality:** Your tracked class buffs now appear on raid-style five-player party frames as well as raid frames. Buff indicators remain above resource bars, with improved refresh after roster changes, death and zoning.
+- **Party tracker:** Improved tracking across dungeon and world boundaries, avoiding misleading distance and direction readings when players cannot reliably be tracked.
+- **General refinements:** Improved restoration of native settings and appearance, removed unused artwork and cleaned up redundant interface code while retaining existing profiles and preferences.
+
 ## 0.5.0 Beta 24
 
 - **Expanded class support and native functionality:** A comprehensive review of class-specific controls, preserving access to native abilities, stances, forms, pets, summons and special action bars. Added Druid mana while shapeshifted, Hunter pet happiness and information, docked Shaman totems with native dismissal, Rogue/Druid combo points, and supported encounter resource bars and counters.

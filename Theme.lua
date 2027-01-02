@@ -99,10 +99,6 @@ function Theme.UnbindColor(region)
     colorBindings[region] = nil
 end
 
-function Theme.GetTheme()
-    return activeTheme
-end
-
 function Theme.SetTheme(id)
     if type(id) ~= "string" or not palettes[id] then id = Theme.Default end
     if id == activeTheme then return id end
@@ -596,68 +592,6 @@ function Theme.DockToggle(parent, secureTemplate)
     local button = BuildSkinnedButton(parent, dockButton, secureTemplate, nil, "tracker")
     AddActiveMark(button)
     return button
-end
-
--- The on and off plates share the same silhouette and metal bevel.
--- Switches use a semantic color pair in every theme. Giving each native
--- button-state texture the selected artwork avoids an ARTWORK-layer overlay
--- competing with normal, pushed, disabled or highlight textures. Do not put
--- these four regions in the theme texture registry: a theme refresh must not
--- recolor or replace the red/black state. The grip and label stay theme-owned.
-local switchOff = media .. "dreadforged\\ControlPlate.tga"
-local switchOn = media .. "dreadforged\\SwitchOn.tga"
-
-local function PaintSwitchArt(button, selected)
-    local asset = selected and switchOn or switchOff
-    if not button.switchArt then
-        button:SetNormalTexture(asset)
-        button:SetPushedTexture(asset)
-        button:SetDisabledTexture(asset)
-        button:SetHighlightTexture(asset, "ADD")
-        button.switchArt = { button:GetNormalTexture(), button:GetPushedTexture(),
-            button:GetDisabledTexture(), button:GetHighlightTexture() }
-        local normal, pushed, disabled, highlight = unpack(button.switchArt)
-        normal:SetVertexColor(1, 1, 1, 1)
-        pushed:SetVertexColor(0.84, 0.84, 0.84, 1)
-        disabled:SetVertexColor(0.70, 0.70, 0.70, 1)
-        highlight:SetVertexColor(1, 1, 1, 0.12)
-    elseif button.switchAsset ~= asset then
-        for _, region in ipairs(button.switchArt) do region:SetTexture(asset) end
-    end
-    button.switchAsset = asset
-end
-
-local function PaintSwitchAvailability(button)
-    local alpha = button:IsEnabled() and 1 or 0.66
-    button.switchThumb:SetAlpha(alpha)
-    button:GetFontString():SetAlpha(alpha)
-end
-
-function Theme.ComponentSwitch(parent)
-    local button = BuildButton(parent)
-    local thumb = button:CreateTexture(nil, "OVERLAY", nil, -1)
-    thumb:SetSize(14, 18)
-    Theme.SetTexture(thumb, media .. "SwitchGrip.tga")
-    button.switchThumb = thumb
-    button:HookScript("OnEnable", PaintSwitchAvailability)
-    button:HookScript("OnDisable", PaintSwitchAvailability)
-    Theme.SetSwitch(button, false)
-    return button
-end
-
-function Theme.SetSwitch(button, selected)
-    selected = not not selected
-    PaintSwitchArt(button, selected)
-    PaintSwitchAvailability(button)
-    local side = selected and "RIGHT" or "LEFT"
-    local thumb = button.switchThumb
-    thumb:ClearAllPoints()
-    thumb:SetPoint(side, button, side, selected and -4 or 4, 0)
-    local label = button:GetFontString()
-    label:ClearAllPoints()
-    label:SetPoint("LEFT", button, "LEFT", selected and 4 or 19, 0)
-    label:SetPoint("RIGHT", button, "RIGHT", selected and -19 or -4, 0)
-    button:SetText(selected and "On" or "Off")
 end
 
 function Theme.SetDockToggleActive(button, active)

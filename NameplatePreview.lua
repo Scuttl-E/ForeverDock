@@ -377,6 +377,17 @@ function Preview:Draw(host,role,options,context)
     local inline=options.level=="inline"
     local g=geometry(options,displayRole,nativeOnly,health,nil,context)
     local custom=options.style=="classic" or options.style=="modern"
+    -- The Boss sample has an unknown level. If its custom classification
+    -- skull is actually visible, show it once, at the same left position
+    -- as Elite/Rare. Hidden rank and Native style keep independent levels.
+    local bossAsRank=boss and custom and g.showRank==true and not marked
+    local renderOptions=options
+    if bossAsRank then
+        renderOptions={}
+        for k,v in pairs(options) do renderOptions[k]=v end
+        renderOptions.level="hide";inline=false
+        g=geometry(renderOptions,displayRole,nativeOnly,health,nil,context)
+    end
     p.name:SetText(sampleName)
     font(p.name,g.nameFontHeight or g.nameHeight,"plates",not custom and g or nil,"name")
     p.healthText:SetText(g.healthText or "")
@@ -396,7 +407,7 @@ function Preview:Draw(host,role,options,context)
     if publicNumber(lineHeight) then
         local nameWidth=naturalWidth(p.name)
         local hpWidth=naturalWidth(p.healthText)
-        g=geometry(options,displayRole,nativeOnly,health,lineHeight,context,nameWidth,publicNumber(hpWidth) and hpWidth+4 or nil,inlineWidth,inlineHeight)
+        g=geometry(renderOptions,displayRole,nativeOnly,health,lineHeight,context,nameWidth,publicNumber(hpWidth) and hpWidth+4 or nil,inlineWidth,inlineHeight)
     end
     host.fdSampleIssues=g.issues
     host.fdLimitHint=nil
@@ -452,7 +463,7 @@ function Preview:Draw(host,role,options,context)
     p.level:SetTextColor(1,.82,.28)
     local opacity=number(options.nameOpacity,100,10,100)*.01
     p.name:SetAlpha(opacity);p.level:SetAlpha(inline and opacity or 1)
-    local level=inline or (options.level~="hide" and health and g.showLevel~=false)
+    local level=not bossAsRank and (inline or (options.level~="hide" and health and g.showLevel~=false))
     if inline then
         if intrinsic then
             place(p.level,"LEFT",p.name,"RIGHT",3,0)
@@ -477,9 +488,12 @@ function Preview:Draw(host,role,options,context)
     toggle(p.mark,marker)
     local rankSize=number(g.rankSize,22,1,200)
     p.rank:SetSize(rankSize,rankSize)
-    local rankAtlas=rankExample=="rare" and "UI-HUD-UnitFrame-Target-PortraitOn-Boss-Rare-Star" or "nameplates-icon-elite-gold"
-    if not atlas(p.rank,rankAtlas) then p.rank:SetTexture("Interface\\AddOns\\"..addon.."\\Media\\"
-        ..(rankExample=="rare" and "RankRare.tga" or "RankElite.tga")) end
+    local rankAtlas=bossAsRank and "ui-hud-nameplates-levelindicator-skull"
+        or rankExample=="rare" and "UI-HUD-UnitFrame-Target-PortraitOn-Boss-Rare-Star" or "nameplates-icon-elite-gold"
+    if not atlas(p.rank,rankAtlas) then
+        if bossAsRank then p.rank:SetTexture("Interface\\TargetingFrame\\UI-TargetingFrame-Skull")
+        else p.rank:SetTexture("Interface\\AddOns\\"..addon.."\\Media\\"..(rankExample=="rare" and "RankRare.tga" or "RankElite.tga")) end
+    end
     if publicNumber(g.rankX) and publicNumber(g.rankY) then place(p.rank,"CENTER",p.center,"CENTER",g.rankX,g.rankY)
     else place(p.rank,"RIGHT",p.name,"LEFT",-5,0) end
     toggle(p.rank,not marker and g.showRank==true)

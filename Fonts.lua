@@ -755,16 +755,6 @@ function Fonts.DefaultEffect(key, suffix)
     return first or "Unavailable"
 end
 
--- Description of the current applied group, available to font controls.
-function Fonts.FrameDefaultOutlineLabel()
-    local mode=Fonts.FrameTreatment()
-    if mode=="none" or mode=="SLUG" then return "Default (None)" end
-    if mode=="OUTLINE" or mode=="SLUG,OUTLINE" then return "Default (Outline)" end
-    if mode=="THICKOUTLINE" then return "Default (Thick)" end
-    if Fonts.DefaultEffect("frames","Outline")=="Outline" then return "Default (Outline)" end
-    return "Default"
-end
-
 local function ApplyNative(obj, face, key)
     if not (obj and obj.GetFont and obj.SetFont) then return end
     -- Preserve the other alphabets on Blizzard font families.
@@ -1279,9 +1269,9 @@ function Fonts.SetWorldNameSize(value)
     return true
 end
 
--- Per-instance nameplate font ownership. Shared WoW font families and the
--- NAMEPLATE_FONT global remain native; resetting or disabling this component
--- restores only values that are still ours. Native anchors and data remain.
+-- Per-instance nameplate font ownership. Shared Roman NAME font families can
+-- supply the selected face, including where protected plates inherit them.
+-- The NAMEPLATE_FONT global, native anchors and data remain untouched.
 local plateFontReceipts=setmetatable({}, {__mode="k"})
 local plateFontFrames=setmetatable({}, {__mode="k"})
 local pendingPlateFontRestore=setmetatable({}, {__mode="k"})
@@ -1320,6 +1310,267 @@ local function SamePlateFont(a,b)
     return a and b and SameFontGeometry(a,b.face,b.height)
         and FlagSignature(a.flags)==FlagSignature(b.flags)
 end
+-- Shared supported name-font members, independent of zone or combat state.
+-- Only the face is styled. Native size, flags and shadows are preserved;
+-- further cosmetics are handled by the ordinary accessible-plate renderer.
+-- No forbidden plate/frame, font global assignment, CVars or level/cast family.
+do
+    local T={}
+    Fonts.SharedNameplateFace=T
+    local names={"SystemFont_NamePlate","SystemFont_NamePlate_Outlined","SystemFont_NamePlateFixed",
+        "SystemFont_LargeNamePlate","SystemFont_LargeNamePlateFixed"}
+    local records,lookup={},{}
+    local running,events,watching=false,nil,false
+    local function locked()
+        if type(InCombatLockdown)~="function" then return true end
+        local ok,v=pcall(InCombatLockdown)
+        return not ok or secret(v) or (v~=nil and v~=false)
+    end
+    local function checked(obj)
+        if secret(obj) or not obj then return end
+        for _,key in ipairs({"IsForbidden","IsProtected"}) do
+            if obj[key] then
+                local block=obj[key](obj)
+                if secret(block) or block then return end
+            end
+        end
+        return obj
+    end
+    local function member(name)
+        local family=checked(_G[name]);if not family then return end
+        local obj=family
+        -- Edit only the Roman member, never flatten Blizzard's alphabet fallback.
+        if family.GetFontObjectForAlphabet then obj=checked(family:GetFontObjectForAlphabet("roman")) end
+        if obj and obj.GetFont and obj.SetFont then return obj,family end
+    end
+    local function snapshot(obj)
+        local ok,access=pcall(checked,obj)
+        if not ok or not access then return end
+        local f=ReadFontReceipt(obj)
+        if f then return {font=f,shadow=ReadShadow(obj)} end
+    end
+    local function setfont(obj,want)
+        local ok,v=pcall(obj.SetFont,obj,want.face,want.height,want.flags)
+        return ok and not secret(v) and v~=false
+    end
+    -- Data at the two instances of a label can differ independently; don't
+    -- adopt a later addon's edit or overwrite it during restoration.
+    local function change(obj,r,p,now,want,eq,set,read)
+        if not now or not r.base[p] then return not want and not r[p] and not r.pendingShadow end
+        local claimed=r[p]
+        if claimed and not eq(now,claimed) then
+            r[p]=nil;r["yield"..p]=true
+        end
+        if r["yield"..p] then return not want end
+        -- Once the family is restored, remove ONLY our own receipt.
+        local target=want or (r[p] and r.base[p])
+        if not target then return true end
+        if eq(now,target) then
+            if eq(now,r.base[p]) then r[p]=nil end
+            return true
+        end
+        local accepted=set(obj,target)
+        local actual=read(obj)
+        if not actual then
+            r.pendingShadow={attempt=target,prior=now,base=r.base[p]}
+            return false
+        end
+        if not eq(actual,now) then r[p]=actual end
+        if accepted and actual and eq(actual,target) then
+            r[p]=not eq(actual,r.base[p]) and actual or nil
+            return true
+        end
+        -- Denied or normalized unpredictably: undo this attempt when
+        -- readable, retaining a receipt for event-driven restoration retry.
+        if actual and not eq(actual,now) then
+            set(obj,now);local back=read(obj)
+            if back then r[p]=not eq(back,r.base[p]) and back or nil
+            else r.pendingShadow={attempt=actual,prior=now,base=r.base[p]} end
+        end
+        return false
+    end
+    local parts={"face","height","flags"}
+    local function eqpart(key,a,b)
+        if key=="face" then return SameAsset(a,b) end
+        if key=="height" then return math.abs(a-b)<.01 end
+        return FlagSignature(a)==FlagSignature(b)
+    end
+    -- SetFont is one native call, but face, height and flags each have
+    -- separate owners. Merge with CURRENT unowned fields even on release.
+    local function changefont(obj,r,now,face)
+        local own=r.parts or {};r.parts=own
+        local yield=r.yieldParts or {};r.yieldParts=yield
+        local pending=r.pendingFont
+        if pending then
+            -- A native setter may mutate before readback becomes unavailable.
+            -- The attempted value alone is NOT ownership. Verify it field by
+            -- field on recovery, leaving any novel external value alone.
+            for _,k in ipairs(parts) do
+                if eqpart(k,now[k],pending.attempt[k]) then
+                    own[k]=not eqpart(k,now[k],pending.base[k]) and {before=pending.base[k],after=now[k]} or nil
+                elseif not eqpart(k,now[k],pending.prior[k]) then
+                    own[k]=nil;yield[k]=true
+                end
+            end
+            r.pendingFont=nil
+        end
+        local ask={face=publicFace(face)}
+        local base,target={},{}
+        local partial=false
+        for _,k in ipairs(parts) do
+            if own[k] and not eqpart(k,now[k],own[k].after) then own[k]=nil;yield[k]=true end
+            if not ask[k] then yield[k]=nil end
+            if yield[k] then partial=true end
+            base[k]=own[k] and own[k].before or now[k]
+            target[k]=base[k]
+        end
+        if ask.face and not yield.face then target.face=face end
+        local actual=now
+        local success=true
+        if not SamePlateFont(now,target) then
+            local accepted=setfont(obj,target)
+            actual=ReadFontReceipt(obj)
+            success=accepted and actual and SamePlateFont(actual,target)
+            local attempted=target
+            if not success and actual and not SamePlateFont(actual,now) then
+                attempted=actual
+                setfont(obj,now);actual=ReadFontReceipt(obj)
+            end
+            if not actual then
+                r.pendingFont={attempt=attempted,prior=now,base=base}
+                r.font=true
+                return false
+            end
+        end
+        if actual then
+            for _,k in ipairs(parts) do
+                if eqpart(k,actual[k],base[k]) then own[k]=nil
+                else own[k]={before=base[k],after=actual[k]} end
+            end
+        end
+        r.font=next(own)~=nil
+        return success and not partial
+    end
+    function T:Baseline(value)
+        local r=value.family and lookup[value.family]
+        if not r then return value end
+        local f
+        if r.font then
+            local b=value.font
+            f={face=b.face,height=b.height,flags=b.flags}
+            for k,claim in pairs(r.parts) do
+                if eqpart(k,b[k],claim.after) then f[k]=claim.before end
+            end
+        end
+        local s=r.shadow and SameWorldShadow(value.shadow,r.shadow) and r.base.shadow
+        if f or s then return {font=f or value.font,shadow=s or value.shadow,family=value.family} end
+        return value
+    end
+    local function unwatch()
+        if watching then events:UnregisterAllEvents();watching=false end
+    end
+    function T:Sync()
+        if not (running or next(records)) then unwatch();return end
+        if not watching then
+            if not events then
+                events=CreateFrame("Frame")
+                events:SetScript("OnEvent",function() T:Sync() end)
+            end
+            for _,e in ipairs({"PLAYER_ENTERING_WORLD","ZONE_CHANGED_NEW_AREA","PLAYER_REGEN_ENABLED","ADDON_LOADED"}) do events:RegisterEvent(e) end
+            watching=true
+        end
+        if locked() then return end
+        local owner=Fonts.NameplateFontOwner() or (Dock.Nameplates and Dock.Nameplates:Owner())
+        local face=running and not owner and RomanWorldLocale() and Fonts.NativeFace("plates") or nil
+        local targets={}
+        if publicFace(face) then
+            -- Some global names alias the same object. Resolve their actual
+            -- Roman members before writing once per supported object.
+            for _,name in ipairs(names) do
+                local ok,obj,family=pcall(member,name)
+                if ok and obj then
+                    local r=records[obj]
+                    if not r then
+                        local base=snapshot(obj)
+                        if base then r={base=base};records[obj]=r end
+                    end
+                    if r then targets[obj]=true;lookup[family]=r;lookup[obj]=r;lookup[name]=r end
+                end
+            end
+        end
+        for obj,r in pairs(records) do
+            local v=snapshot(obj)
+            local eligible=targets[obj]
+            -- Require public native metadata before altering this shared
+            -- object; if a font setter ever changes its shadow as a side
+            -- effect, compare/restore the pre-call shadow immediately.
+            if v and v.shadow then
+                if r.pendingShadow then
+                    local pending=r.pendingShadow
+                    if SameWorldShadow(v.shadow,pending.attempt) then
+                        r.base.shadow=pending.base
+                        r.shadow=not SameWorldShadow(v.shadow,pending.base) and v.shadow or nil
+                    elseif not SameWorldShadow(v.shadow,pending.prior) then
+                        r.shadow=nil
+                    end
+                    r.pendingShadow=nil
+                end
+                -- Preserve an independently changed shadow even when we
+                -- later restore the face; don't resurrect a stale tuple.
+                if r.shadow and not SameWorldShadow(v.shadow,r.shadow) then r.shadow=nil end
+                if not r.shadow then r.base.shadow=v.shadow end
+                if not r.font then r.base.font=v.font end
+                changefont(obj,r,v.font,eligible and face or nil)
+                local now=ReadShadow(obj)
+                if now and not SameWorldShadow(now,v.shadow) then
+                    r.shadow=now
+                end
+                change(obj,r,"shadow",now,nil,SameWorldShadow,WorldSetShadow,ReadShadow)
+            end
+            if not eligible and not r.font and not r.shadow and not r.pendingShadow then records[obj]=nil end
+        end
+        for key,r in pairs(lookup) do if not r.font and not r.shadow then lookup[key]=nil end end
+        if not (running or next(records)) then unwatch() end
+    end
+    function Fonts.RunSharedNameplateFace(value)
+        running=value==true
+        -- Legacy Test switches have no role in the permanent behavior.
+        -- Drop only that obsolete field; slots, preferences and CVar
+        -- restoration receipts remain intact.
+        local store=_G[addon.."Profiles"]
+        if Dock.IsReadableTable(store) then store.instancePlateFontTests=nil end
+        T:Sync()
+    end
+end
+
+-- Font family references are captured before applying local overrides.
+-- Resolve the current Roman member when a family wrapper does not itself
+-- expose font metadata (never touch non-Roman alphabet members).
+local function PlateFamilyRead(family)
+    if secret(family) or not family then return end
+    local ok,value=pcall(function()
+        local obj=family
+        if not obj.GetFont and RomanWorldLocale() and obj.GetFontObjectForAlphabet then
+            obj=obj:GetFontObjectForAlphabet("roman")
+        end
+        if secret(obj) or not obj then return end
+        for _,key in ipairs({"IsForbidden","IsProtected"}) do
+            if obj[key] then
+                local denied=obj[key](obj)
+                if secret(denied) or denied then return end
+            end
+        end
+        local font=ReadFontReceipt(obj)
+        if font then return {font=font,shadow=ReadShadow(obj),family=family} end
+    end)
+    if ok then return value end
+end
+local function CapturePlateInheritance(value)
+    local family=PlateFamilyRead(value.family)
+    local base=family and Fonts.SharedNameplateFace:Baseline(family)
+    value.inherited=base and SamePlateFont(base.font,value.font) or nil
+    value.inheritedShadow=base and SameWorldShadow(base.shadow,value.shadow) or nil
+end
 local function ReadPresentation(obj)
     local ok,values=pcall(function()
         local r,g,b,a=obj:GetTextColor()
@@ -1344,20 +1595,20 @@ local function RestorePlateOne(obj)
         ownsFont=false
     end
     local restored=true
+    local joined,familyState
     if ownsFont and not SamePlateFont(now.font,old.before.font) then
         -- Rejoin native font-object inheritance when available. Preserve
         -- color/justify, which belong to the native relation/rank renderer.
         local family=old.before.family
-        local familyRead
-        if family then
-            local ok,value=pcall(ReadFontReceipt,family)
-            if ok then familyRead=value end
-        end
-        -- A native layout may explicitly set a different font/size on
-        -- the instance while retaining its old family reference. Rejoin
-        -- only a family that represents the captured native baseline.
-        local view=familyRead and SamePlateFont(familyRead,old.before.font) and obj.SetFontObject and ReadPresentation(obj)
-        local joined=false
+        familyState=PlateFamilyRead(family)
+        local underlying=familyState and Fonts.SharedNameplateFace:Baseline(familyState).font
+        -- If this label was demonstrably inherited at capture, rejoin its
+        -- original family even if an external font owner has since changed
+        -- the family's face. Explicit per-string sizes remain independent.
+        local rejoin=old.before.inherited or (underlying and SamePlateFont(underlying,old.before.font))
+        if rejoin and not familyState then return false end
+        local changedFamily=rejoin and underlying and not SamePlateFont(underlying,old.before.font)
+        local view=rejoin and obj.SetFontObject and ReadPresentation(obj)
         if view and obj.SetTextColor and obj.SetJustifyH and obj.SetJustifyV then
             local ok,result=pcall(obj.SetFontObject,obj,family)
             joined=ok and not secret(result) and result~=false
@@ -1365,10 +1616,15 @@ local function RestorePlateOne(obj)
                 pcall(obj.SetTextColor,obj,view[1],view[2],view[3],view[4])
                 pcall(obj.SetJustifyH,obj,view[5]);pcall(obj.SetJustifyV,obj,view[6])
                 local read=PlateRead(obj)
-                joined=read and read.family==family and (SamePlateFont(read.font,old.before.font) or not SamePlateFont(read.font,now.font))
+                local nativeRead=read and Fonts.SharedNameplateFace:Baseline(read)
+                joined=read and read.family==family and (SamePlateFont(read.font,familyState.font)
+                    or SamePlateFont(nativeRead.font,old.before.font))
             end
         end
         if not joined then
+            -- A failed rejoin must not pin an old explicit face over a
+            -- newer external family. Retry when native access is restored.
+            if changedFamily then return false end
             local f=old.before.font
             local ok,result=pcall(obj.SetFont,obj,f.face,f.height,f.flags)
             local read=PlateRead(obj)
@@ -1376,7 +1632,11 @@ local function RestorePlateOne(obj)
         end
     end
     if ownsShadow and old.before.shadow then
-        restored=WorldSetShadow(obj,old.before.shadow) and restored
+        local shadow=old.before.shadow
+        if joined and old.before.inheritedShadow and familyState.shadow then shadow=familyState.shadow end
+        if not SameWorldShadow(ReadShadow(obj),shadow) then
+            restored=WorldSetShadow(obj,shadow) and restored
+        end
     elseif now.shadow then
         -- Rejoining the family may reset an externally changed shadow.
         -- Preserve that newest value rather than clobber it.
@@ -1456,8 +1716,15 @@ function Fonts.NameplateLevelBaseHeight(height,nameHeight,verticalScale)
     local original=num(height) and height or 10*vs
     return math.max(original,math.max(11.5*vs,math.min(13*vs,name*.9)))
 end
+-- All visible plates share one font owner. The nameplate watcher
+-- invalidates this lookup on addon loads and settings application.
+local plateFontsManaged
+function Fonts.InvalidateNameplateFontOwner()
+    plateFontsManaged=nil
+end
 function Fonts.ApplyNameplateFonts(frame,options,healthVisible)
-    if Fonts.NameplateFontOwner() then return Fonts.RestoreNameplateFonts(frame) end
+    if plateFontsManaged==nil then plateFontsManaged=Fonts.NameplateFontOwner()~=nil end
+    if plateFontsManaged then return Fonts.RestoreNameplateFonts(frame) end
     if pendingPlateFontRestore[frame] and not Fonts.RestoreNameplateFonts(frame) then return false end
     local file=Fonts.NativeFace("plates")
     local outline=effect("plates","Outline",true)
@@ -1481,17 +1748,28 @@ function Fonts.ApplyNameplateFonts(frame,options,healthVisible)
         local before=PlateRead(obj)
         if before then
             local old=plateFontReceipts[obj]
-            local orig=old and old.before or before
+            -- A newly acquired public string can inherit a styled shared face.
+            -- Derive size from native metrics, never from an already scaled
+            -- font; keep explicit per-string height changes independent.
+            local observed=Fonts.SharedNameplateFace and Fonts.SharedNameplateFace:Baseline(before) or before
+            local orig=old and old.before or observed
             if old then
                 -- Native re-layout may reset one property independently.
                 -- Rebase only that property, not the other still-owned one.
                 if not SamePlateFont(before.font,old.after.font)
                     or (before.family and old.after.family and before.family~=old.after.family) then
-                    orig.font,orig.family=before.font,before.family
+                    orig.font,orig.family=observed.font,observed.family
+                    CapturePlateInheritance(orig)
                 end
-                if not SameWorldShadow(before.shadow,old.after.shadow) then orig.shadow=before.shadow end
+                if not SameWorldShadow(before.shadow,old.after.shadow) then
+                    orig.shadow=observed.shadow
+                    local family=PlateFamilyRead(orig.family)
+                    local base=family and Fonts.SharedNameplateFace:Baseline(family)
+                    orig.inheritedShadow=base and SameWorldShadow(base.shadow,orig.shadow) or nil
+                end
             else
                 records[obj]=true
+                CapturePlateInheritance(orig)
             end
             local face=file or orig.font.face
             local baseHeight=orig.font.height

@@ -107,6 +107,10 @@ function Styles.Crop(icon, style)
     icon:SetTexCoord(left+dx, right-dx, top+dy, bottom-dy)
 end
 
+local function ActionShape(style)
+    return style=="Modern" and "Interface\\Buttons\\WHITE8X8" or media.."ActionChamfer.tga"
+end
+
 function Styles.Icon(button, style)
     if button.fdForm then
         -- Form icons already have a 6% crop in Native. Replace it, never stack it.
@@ -115,47 +119,111 @@ function Styles.Icon(button, style)
     else
         Styles.Crop(button.icon, style)
     end
-    local native, modern = style=="Native", style=="Modern"
-    local shape = modern and "Interface\\Buttons\\WHITE8X8" or media.."ActionChamfer.tga"
+    local native = style=="Native"
+    local shape = ActionShape(style)
     button.fdMask:SetTexture(shape,"CLAMPTOBLACKADDITIVE","CLAMPTOBLACKADDITIVE")
     button.fdTrim:SetShown(native)
     Styles.Border(button,button,style,false)
     return shape
 end
 
+-- The ordinary cooldown can include GCD or the spell's own cooldown.
+-- Keep the engine-selected timer and quiet its artwork, without inferring
+-- a timer type from restricted values. Charge/LoC and all countdowns remain
+-- owned by LAB. Its cast animation changes the swipe's color alpha, so the
+-- matte alpha is in the texture itself and survives the cast-completion reset.
+local quietFlags = setmetatable({}, {__mode="k"})
+local quietFields = {{"GetDrawEdge","SetDrawEdge"}, {"GetDrawBling","SetDrawBling"}}
+local function ReadPublicBool(object, getter)
+    if not object or type(object[getter])~="function" then return end
+    local ok, value = pcall(object[getter],object)
+    if ok and not (issecretvalue and issecretvalue(value)) and type(value)=="boolean" then return value end
+end
+local function QuietDrawFlags(clock, quiet)
+    if InCombatLockdown() then return end
+    local flags = quietFlags[clock]
+    if not quiet and not flags then return end
+    for _, field in ipairs(quietFields) do
+        local getter, setter = field[1], field[2]
+        if type(clock[setter])=="function" then
+            local current = ReadPublicBool(clock,getter)
+            if quiet and current==true then
+                local ok = pcall(clock[setter],clock,false)
+                if ok and ReadPublicBool(clock,getter)~=true then
+                    flags = flags or {}
+                    flags[getter] = true  -- Only restore a flag we could read and disable.
+                    quietFlags[clock] = flags
+                end
+            elseif not quiet and flags and flags[getter] then
+                if current==true then
+                    flags[getter] = nil
+                elseif current==false then
+                    local ok = pcall(clock[setter],clock,true)
+                    if ok and ReadPublicBool(clock,getter)==true then flags[getter] = nil end
+                end
+                -- Unknown readback: retain the receipt for the next public refresh.
+            end
+        end
+    end
+    if flags and not next(flags) then quietFlags[clock] = nil end
+end
+
 function Styles.Button(button, style)
-    if (button.fdStyle or "Native")==style then
+    -- All our action rows and secure class/form buttons use the selected skin.
+    -- Row placement must never change the appearance of the same cooldown.
+    local quiet = style=="Classic" or style=="Modern"
+    local native = not quiet
+    local wasQuiet = button.fdQuietCooldown==true
+    local styleChanged = (button.fdStyle or "Native")~=style
+    if not styleChanged and wasQuiet==quiet then
+        if quiet or quietFlags[button.cooldown] then QuietDrawFlags(button.cooldown,quiet) end
         -- Retry only a previously denied cosmetic operation; no work once
         -- the existing engine-owned hover is correct.
         pcall(PaintHover,button,style)
         return
     end
-    local native = style=="Native"
-    local shape = Styles.Icon(button, style)
-    -- The CheckButton still owns the active state, including secure page swaps.
-    if not button.fdActive then
-        button.fdOriginalCheck = button:GetCheckedTexture()
-        local line = Texture(button)
-        line:SetPoint("BOTTOMLEFT",button,"BOTTOMLEFT",2,1)
-        line:SetPoint("BOTTOMRIGHT",button,"BOTTOMRIGHT",-2,1)
-        line:SetHeight(1.4)
-        button.fdActive = line
+    local shape = ActionShape(style)
+    if styleChanged then
+        Styles.Icon(button, style)
+        -- The CheckButton still owns the active state, including secure page swaps.
+        if not button.fdActive then
+            button.fdOriginalCheck = button:GetCheckedTexture()
+            local line = Texture(button)
+            line:SetPoint("BOTTOMLEFT",button,"BOTTOMLEFT",2,1)
+            line:SetPoint("BOTTOMRIGHT",button,"BOTTOMRIGHT",-2,1)
+            line:SetHeight(1.4)
+            button.fdActive = line
+        end
+        local line = button.fdActive
+        Dock.Theme.UnbindColor(line)
+        line:SetColorTexture(1,1,1,1)
+        line:SetVertexColor(1,1,1,1)
+        if style=="Classic" then Accent(line) end
+        if native then
+            button:SetCheckedTexture(button.fdOriginalCheck)
+            line:Hide()
+        else
+            button:SetCheckedTexture(line)
+        end
     end
-    local line = button.fdActive
-    Dock.Theme.UnbindColor(line)
-    line:SetColorTexture(1,1,1,1)
-    line:SetVertexColor(1,1,1,1)
-    if style=="Classic" then Accent(line) end
-    if native then
-        button:SetCheckedTexture(button.fdOriginalCheck)
-        line:Hide()
+    -- Honor LAB's suppression of the ordinary wipe during a cast, even if a
+    -- setting or row assignment changes while the cast animation is visible.
+    local alpha = 1
+    if (quiet or wasQuiet) and ReadPublicBool(button.SpellCastAnimFrame,"IsShown") then alpha=0 end
+    local clock = button.cooldown
+    if quiet then
+        clock:SetSwipeTexture(media.."ActionSweepQuiet"..style..".tga",0,0,0,alpha)
     else
-        button:SetCheckedTexture(line)
+        clock:SetSwipeTexture(shape,0,0,0,alpha*(button.fdForm and .7 or .64))
     end
-    -- Keep LAB's actual cooldown, charge and loss-of-control clocks.
-    if native then button.cooldown:SetSwipeTexture(shape,0,0,0,button.fdForm and .7 or .64)
-    else button.cooldown:SetSwipeTexture(media.."ActionSweep.tga",1,1,1,1) end
-    if button.lossOfControlCooldown then button.lossOfControlCooldown:SetSwipeTexture(shape,.17,0,0,.64) end
+    if wasQuiet~=quiet then
+        -- Theme provides ActionPulse on all these buttons. Suppress its
+        -- decorative flash only here, including if the draw flag is unreadable.
+        clock:SetBlingTexture(media.."ActionPulse.tga",1,1,1,quiet and 0 or 1)
+    end
+    if quiet or quietFlags[clock] then QuietDrawFlags(clock,quiet) end
+    if styleChanged and button.lossOfControlCooldown then button.lossOfControlCooldown:SetSwipeTexture(shape,.17,0,0,.64) end
+    button.fdQuietCooldown = quiet or nil
     button.fdStyle = style
     pcall(PaintHover,button,style)
 end
@@ -164,6 +232,8 @@ end
 -- filtering, duration and hover, including pooled icons initialized in combat.
 local auraStyle, auraOwners, formButtons = "Native", {}, {}
 local pendingAuras, pendingForms = {}, {}
+local ownedAuraClocks = setmetatable({}, {__mode="k"})
+local pendingClocks = setmetatable({}, {__mode="k"})
 local auraEvents
 local secret = issecretvalue or function() return false end
 local masks, masked, petArt, auraCrops = {}, {}, {}, {}
@@ -465,20 +535,44 @@ function Styles.PetAuraHarmful(icon,harmful)
     if auraStyle~="Native" and not Try(TintPetAura,icon) then pendingAuras[icon]=true end
 end
 
+-- Only ForeverDock-created aura timers register here. The new timer may be
+-- registered by a pool initializer in combat; defer cosmetic writes in that
+-- case. Never inspect/set its duration, reverse mode, countdown, or stacks.
+local function PaintAuraClock(clock, nativeAlpha, style)
+    if InCombatLockdown() then pendingClocks[clock]=style~="Native" or nil; return end
+    local quiet=style=="Classic" or style=="Modern"
+    local ok=true
+    if nativeAlpha and (quiet or clock.fdQuietAuraAlpha) then
+        -- This fade belongs to us and its exact original colour is known.
+        -- A template-only pet timer has no public colour getter: do not guess.
+        ok=Try(clock.SetSwipeColor,clock,0,0,0,quiet and (128/255) or nativeAlpha)
+        if ok then clock.fdQuietAuraAlpha=quiet or nil end
+    end
+    if quiet or quietFlags[clock] then QuietDrawFlags(clock,quiet) end
+    pendingClocks[clock]=(not ok or (not quiet and quietFlags[clock])) and true or nil
+end
+function Styles.AuraClock(clock,nativeAlpha)
+    ownedAuraClocks[clock]=nativeAlpha or false
+    PaintAuraClock(clock,nativeAlpha,auraStyle)
+end
+
 function Styles.RefreshAuras(profile)
     if InCombatLockdown() then return end
     local style=Styles.Get(profile,"auraStyle")
     local changed=style~=auraStyle
     auraStyle=style
-    if not auraEvents and (style~="Native" or next(pendingAuras) or next(pendingForms)) then
+    if not auraEvents and (style~="Native" or next(pendingAuras) or next(pendingForms) or next(pendingClocks)) then
         pcall(function()
             local events=CreateFrame("Frame")
             events:SetScript("OnEvent",function()
-                if next(pendingAuras) or next(pendingForms) then Styles.RefreshAuras({auraStyle=auraStyle}) end
+                if next(pendingAuras) or next(pendingForms) or next(pendingClocks) then Styles.RefreshAuras({auraStyle=auraStyle}) end
             end)
             events:RegisterEvent("PLAYER_REGEN_ENABLED")
             auraEvents=events
         end)
+    end
+    for clock,alpha in pairs(ownedAuraClocks) do
+        if changed or pendingClocks[clock] then PaintAuraClock(clock,alpha,style) end
     end
     for button in pairs(formButtons) do if changed or pendingForms[button] then PaintForm(button,style) end end
     for icon,owner in pairs(auraOwners) do
@@ -562,8 +656,109 @@ function Styles.Timer(view,style)
     return pip
 end
 
+-- Stock 1.60.1 Essential/Utility use the *same* Cooldown for GCD, charge,
+-- spell and active-aura timing; Tracked Buffs uses it in reverse. Change
+-- only the material, once per pooled widget/style. Blizzard can keep tinting
+-- it (muted amber for an active seal, dark for a spell cooling down) without
+-- a per-spell hook. Its numerals, swipe visibility, charge-only edge, range,
+-- completion/availability alerts, and proc/stack indications stay native.
+local viewerMats = {}
+local stockSwipe = "Interface\\HUD\\UI-HUD-CoolDownManager-Icon-Swipe"
+local matWatcher
+
+local function PublicViewer(frame)
+    if not Dock.IsReadableTable(frame) then return false end
+    return not frame.IsForbidden or ReadPublicBool(frame,"IsForbidden")==false
+end
+
+local function ViewerKind(frame)
+    if frame==EssentialCooldownViewer and frame.itemTemplate=="CooldownViewerEssentialItemTemplate" then return "spell" end
+    if frame==UtilityCooldownViewer and frame.itemTemplate=="CooldownViewerUtilityItemTemplate" then return "spell" end
+    if frame==BuffIconCooldownViewer and frame.itemTemplate=="CooldownViewerBuffIconItemTemplate" then return "buff" end
+end
+
+local function WriteViewerMaterial(rec, path)
+    if InCombatLockdown() or not PublicViewer(rec.item) or not PublicViewer(rec.clock)
+        or rec.item.Cooldown~=rec.clock or rec.clock:GetParent()~=rec.item then return false end
+    -- No GetSwipeTexture/GetSwipeColor on this client. Only these exact
+    -- templates opt in. Their XML sets the original material; native Lua
+    -- assigns the current public tint below. Never inspect duration, spell,
+    -- charges or aura data. If the tint is inaccessible, leave it alone.
+    local color
+    if rec.kind=="spell" then
+        color=rec.item.cooldownSwipeColor
+    else
+        color=rec.item:GetCooldownSwipeColor()
+    end
+    if secret(color) then return false end
+    local r,g,b,a
+    if color==nil and rec.kind=="spell" then
+        r,g,b,a=1,1,1,1 -- never-painted Essential/Utility XML tint
+    elseif Dock.IsReadableTable(color) then
+        r,g,b,a=color.r,color.g,color.b,color.a
+        if secret(r) or secret(g) or secret(b) or secret(a) or type(r)~="number"
+            or type(g)~="number" or type(b)~="number" or type(a)~="number" then return false end
+    else
+        return false
+    end
+    return Try(rec.clock.SetSwipeTexture,rec.clock,path,r,g,b,a)
+end
+
+local function StyleViewerClock(frame,item,kind,style)
+    if not kind or not PublicViewer(item) or item:GetParent()~=frame then return end
+    local clock=item.Cooldown
+    if not PublicViewer(clock) or clock:GetObjectType()~="Cooldown" or clock:GetParent()~=item then return end
+    local rec=viewerMats[clock] or {clock=clock,item=item,kind=kind}
+    rec.release=nil
+    if rec.style~=style and WriteViewerMaterial(rec,media.."ViewerSweepQuiet"..style..".tga") then
+        rec.style=style
+        viewerMats[clock]=rec
+    end
+end
+
+-- Layout containers can have extra children installed by other addons.
+-- Only the engine pool knows which Cooldowns actually use these templates.
+local function StyleViewerPool(frame,kind,style)
+    local pool=frame.itemFramePool
+    if not Dock.IsReadableTable(pool) or type(pool.EnumerateActive)~="function" then return end
+    for item in pool:EnumerateActive() do
+        pcall(StyleViewerClock,frame,item,kind,style)
+    end
+end
+
+local function RestoreViewerMaterials()
+    if InCombatLockdown() then return end
+    for clock,rec in pairs(viewerMats) do
+        if rec.release then
+            local ok,restored=pcall(WriteViewerMaterial,rec,stockSwipe)
+            if ok and restored then viewerMats[clock]=nil end
+        end
+    end
+    if matWatcher and not next(viewerMats) then matWatcher:UnregisterAllEvents() end
+end
+
+local function ReleaseViewerMaterials()
+    if not next(viewerMats) then return end
+    for _,rec in pairs(viewerMats) do rec.release=true end
+    RestoreViewerMaterials()
+    if next(viewerMats) then
+        -- A profile can relinquish the whole module in combat and unregister
+        -- its own listener. Finish only our outstanding restores on regen.
+        if not matWatcher then
+            matWatcher=CreateFrame("Frame")
+            matWatcher:SetScript("OnEvent", RestoreViewerMaterials)
+        end
+        matWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+        matWatcher:RegisterEvent("PLAYER_ENTERING_WORLD")
+    end
+end
+
+
 function Styles.Viewer(frame,style,bars,refresh)
-    if InCombatLockdown() or style=="Native" or (frame.IsForbidden and frame:IsForbidden()) then return end
+    if style=="Native" then ReleaseViewerMaterials(); return end
+    if InCombatLockdown() or (frame.IsForbidden and frame:IsForbidden()) then return end
+    local kind = not bars and ViewerKind(frame)
+    if kind then pcall(StyleViewerPool,frame,kind,style) end
     if not hooked[frame] then
         if type(frame.RefreshLayout)=="function" then hooksecurefunc(frame,"RefreshLayout",refresh) end
         frame:HookScript("OnShow",refresh)
@@ -585,6 +780,7 @@ function Styles.Viewer(frame,style,bars,refresh)
 end
 
 function Styles.ClearViewers()
+    ReleaseViewerMaterials()
     for target, icon in pairs(viewers) do
         if icon ~= true then pcall(Styles.Crop, icon, "Native") end
         pcall(Styles.Border,nil,target,"Native")

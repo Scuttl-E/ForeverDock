@@ -204,6 +204,8 @@ local function InitProfile(profile)
     Dock.WindowSkins:Init(settings)
     Dock.Tooltip:Init(settings)
     Dock.TimerVisibility:Init(settings)
+    if settings.npcServiceIcons~=true then settings.npcServiceIcons=nil end
+    if settings.instanceFriendlyNamesOnly~=true then settings.instanceFriendlyNamesOnly=nil end
 end
 
 local function InitSettings()
@@ -588,7 +590,7 @@ local implicit = {
     -- Optional class supplement controls stay off on existing profiles.
     -- Native parity and tooltip fallbacks are independent of these switches.
     dockMana = false, dockHappy = false, dockDismiss = false,
-    keepPlayerFrame = false,
+    keepPlayerFrame = false, instanceFriendlyNamesOnly = false, npcServiceIcons = false,
     dockHealthText = "legacy", dockResourceText = "legacy",
     nativeTargetMode = "keep",
     actionStyle = "Native", situationalStyle = "Native",
@@ -950,6 +952,23 @@ local function UpdateNameplatePolicy(method,...)
     settings.nameplates=old;settings.friendlyNpcPlateHealth=legacy
     pcall(Dock.Nameplates.Apply,Dock.Nameplates,settings)
     return false
+end
+function Dock:SetNpcServiceIcons(value)
+    if type(value)~="boolean" or not CanAdjust() then return false end
+    if value and (not Dock.NameplateSettings:Enabled(settings) or not Dock.Nameplates:Available()) then return false end
+    settings.npcServiceIcons=value or nil
+    Dock.Nameplates:Apply(settings)
+    return true
+end
+function Dock:SetInstanceFriendlyNamesOnly(value)
+    if type(value)~="boolean" or not CanAdjust() then return false end
+    if value and (not Dock.NameplateSettings:Enabled(settings) or not Dock.Nameplates:Available()) then return false end
+    local controller=Dock.Nameplates.InstanceFriendlyNames
+    if not controller then return false end
+    settings.instanceFriendlyNamesOnly=value or nil
+    controller:ExplicitRetry()
+    controller:Policy(settings,Dock.NameplateSettings:Enabled(settings) and Dock.Nameplates:Available())
+    return true
 end
 function Dock:SetNameplateSetting(scope,field,value)
     return UpdateNameplatePolicy("Set",scope,field,value)

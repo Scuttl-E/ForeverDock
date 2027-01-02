@@ -13,6 +13,13 @@ local fields = {"namePosition","nameAlign","nameX","nameY","rank","style","healt
     "offsetX","offsetY","markerScale","auraScale","auraVisibility","auraMode","auraPosition","buffPosition","debuffPosition","auraX","auraY","auraOrder","castScale"}
 local defaults = {namePosition="native",nameAlign="native",nameX=0,nameY=0,rank="native",style="native",health="native",healthOpacity=100,level="auto",nameColor="auto",nameOpacity=100,
     width=100,height=100,offsetX=0,offsetY=0,markerScale=100,auraScale=100,auraVisibility="native",auraMode="together",auraPosition="native",buffPosition="shared",debuffPosition="shared",auraX=0,auraY=0,auraOrder="auto",castScale=100}
+-- A missing lane axis follows the existing role's shared axis. Explicit zero
+-- is meaningful (an unshifted lane while the other inherits a nudge).
+local laneBase={buffX="auraX",buffY="auraY",debuffX="auraX",debuffY="auraY"}
+for _,k in ipairs({"buffX","buffY","debuffX","debuffY"}) do
+    fields[#fields+1]=k
+    defaults[k]="shared"
+end
 local enums = {
     auraVisibility={native=true,hide=true},auraPosition={native=true,above=true,below=true,left=true,right=true},
     auraMode={together=true,separate=true},
@@ -28,6 +35,7 @@ local enums = {
 }
 local ranges = {auraX={-64,64},auraY={-64,64},healthOpacity={0,100},nameX={-32,32},nameY={-32,32},nameOpacity={10,100},width={75,125},height={75,125},
     offsetX={-32,32},offsetY={-32,32},markerScale={50,150},auraScale={50,150},castScale={50,150}}
+for k,base in pairs(laneBase) do ranges[k]=ranges[base] end
 local function known(t,v)
     return not secret(v) and type(v)=="string" and t[v]~=nil
 end
@@ -66,11 +74,15 @@ function S:Raw(p,scope,field)
     if not readable(p) or not known(scopeSet,scope) or not known(defaults,field) then return nil end
     return raw(p,row(tree(p),scope),scope,field)
 end
+local function stored(p,t,scope,field)
+    return raw(p,row(t,scope),scope,field) or raw(p,row(t,"shared"),"shared",field)
+end
 function S:Get(p,scope,field)
     if not known(scopeSet,scope) or not known(defaults,field) then return nil end
-    if not readable(p) then return defaults[field] end
+    local base=laneBase[field]
+    if not readable(p) then return defaults[base or field] end
     local t=tree(p)
-    return raw(p,row(t,scope),scope,field) or raw(p,row(t,"shared"),"shared",field) or defaults[field]
+    return stored(p,t,scope,field) or (base and stored(p,t,scope,base)) or defaults[base or field]
 end
 -- Separate lanes default to the current shared preset, without writing a
 -- copy of it merely because the user opens or switches the editor. Explicit
@@ -90,14 +102,16 @@ function S:Resolved(p,scope,out)
     local base,override=row(t,"shared"),row(t,scope)
     out=out or {}
     for _,field in ipairs(fields) do
-        out[field]=raw(p,override,scope,field) or raw(p,base,"shared",field) or defaults[field]
+        out[field]=raw(p,override,scope,field) or raw(p,base,"shared",field) or out[laneBase[field]] or defaults[field]
     end
     return out
 end
 function S:HasOverrides(p,scope)
     if not readable(p) or not known(scopeSet,scope) then return false end
     for _,field in ipairs(fields) do
-        if self:Get(p,scope,field)~=defaults[field] then return true end
+        if laneBase[field] then
+            if stored(p,tree(p),scope,field)~=nil then return true end
+        elseif self:Get(p,scope,field)~=defaults[field] then return true end
     end
     return false
 end
@@ -188,6 +202,8 @@ function S:Copy(p,from,to)
     if not readable(p) or not known(scopeSet,from) or not known(scopeSet,to)
         or from==to or not writableScope(p,to) or not writableScope(p,from) then return false end
     local src=self:Resolved(p,from)
+    -- Copy inheritance rather than freezing the currently displayed fallback.
+    for field in pairs(laneBase) do src[field]=stored(p,tree(p),from,field) end
     for _,field in ipairs(fields) do
         if not self:Set(p,to,field,src[field]) then return false end
     end
@@ -227,7 +243,10 @@ function S:SameProfile(a,b)
         end
         if not extraKeysEqual(ar,br,defaults) then return false end
         for _,field in ipairs(fields) do
-            local av,bv=self:Get(a,scope,field),self:Get(b,scope,field)
+            local av,bv
+            if laneBase[field] then
+                av,bv=stored(a,at,scope,field),stored(b,bt,scope,field)
+            else av,bv=self:Get(a,scope,field),self:Get(b,scope,field) end
             if av~=bv then return false end
         end
     end

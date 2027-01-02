@@ -271,6 +271,15 @@ function L.GetAuraPositions(opts)
     if opts.auraMode~="separate" then return {buff=shared,debuff=shared} end
     return {buff=resolved(opts.buffPosition,shared),debuff=resolved(opts.debuffPosition,shared)}
 end
+-- Offsets are in native plate coordinates, not scaled aura-holder units.
+function L.GetAuraOffset(o,kind)
+    local x,y=option(o.auraX,0,-64,64),option(o.auraY,0,-64,64)
+    if o.auraMode=="separate" then
+        if kind=="buff" then return option(o.buffX,x,-64,64),option(o.buffY,y,-64,64)
+        elseif kind=="debuff" then return option(o.debuffX,x,-64,64),option(o.debuffY,y,-64,64) end
+    end
+    return x,y
+end
 -- Representative native grid-item centre for the settings preview. Native
 -- buff and debuff lists have different stock anchors. Special CC/LoC stay
 -- native regardless of the ordinary aura position choice.
@@ -290,12 +299,11 @@ function L.ResolveAuraPosition(layout,position,kind,iconSize,pad,extras)
         return {x=right+val(extras.controlGap,5)+iconSize/2,y=mid(bb,bt),position="native"}
     end
     local ox,oy=option(extras.auraX,0,-64,64),option(extras.auraY,0,-64,64)
-    -- The first sample's resolved centre already includes the shared
-    -- offsets. A same-direction secondary follows that real edge once,
-    -- even if one of the two distinct presets is Native.
+    -- When the second lane follows the first, subtract the primary's
+    -- translation. Changing a primary offset must never drag the other lane.
     if extras.firstKind and extras.firstKind~=kind and num(extras.firstX) and num(extras.firstY) then
         local direction=L.AuraDirection(position,kind)
-        local x,y=extras.firstX,extras.firstY
+        local x,y=extras.firstX+ox-val(extras.firstOffsetX,ox),extras.firstY+oy-val(extras.firstOffsetY,oy)
         local dx=(val(extras.firstWidth,iconSize)+iconSize)/2+2
         local dy=(val(extras.firstHeight,iconSize)+iconSize)/2+2
         if direction=="left" then x=x-dx
@@ -687,11 +695,21 @@ local function orderAuraGroups(o,buff,debuff)
     end
     return positions,same,first,second,bdir
 end
+-- The chained holder inherits its primary's translation from the anchor.
+-- Subtract that translation before applying its own offset, at plate scale.
+local function auraPointShift(o,owner,buff,relative,chained)
+    local x,y=L.GetAuraOffset(o,owner==buff and "buff" or "debuff")
+    if chained then
+        local rx,ry=L.GetAuraOffset(o,relative==buff and "buff" or "debuff")
+        return x-rx,y-ry
+    end
+    return x,y
+end
 local function chainAuraGroup(put,secondary,primary,direction)
-    if direction=="above" then put(secondary,"BOTTOM",primary,"TOP",0,2,false)
-    elseif direction=="below" then put(secondary,"TOP",primary,"BOTTOM",0,-2,false)
-    elseif direction=="left" then put(secondary,"RIGHT",primary,"LEFT",-2,0,false)
-    elseif direction=="right" then put(secondary,"LEFT",primary,"RIGHT",2,0,false) end
+    if direction=="above" then put(secondary,"BOTTOM",primary,"TOP",0,2,true)
+    elseif direction=="below" then put(secondary,"TOP",primary,"BOTTOM",0,-2,true)
+    elseif direction=="left" then put(secondary,"RIGHT",primary,"LEFT",-2,0,true)
+    elseif direction=="right" then put(secondary,"LEFT",primary,"RIGHT",2,0,true) end
 end
 local function auraPlans(frame,r,o,castFloor)
     local pad=auraPadding() or 2
@@ -706,7 +724,6 @@ local function auraPlans(frame,r,o,castFloor)
     -- Only stock presentation flags determine priority. Both holders are
     -- positioned in a non-overlapping chain even if one is temporarily empty.
     local positions,same,first,second,direction=orderAuraGroups(o,buff,debuff)
-    local ox,oy=option(o.auraX,0,-64,64),option(o.auraY,0,-64,64)
     local plans={}
     local frameScale=number(frame,"GetEffectiveScale") or 1
     local function scale(owner)
@@ -718,9 +735,9 @@ local function auraPlans(frame,r,o,castFloor)
         local sc=scale(owner)
         return {a,relative,edge,x/sc,y/sc}
     end
-    local function put(owner,a,relative,edge,x,y,shift)
-        if shift~=false then x,y=x+ox,y+oy end
-        plans[#plans+1]={owner=owner,points={point(owner,a,relative,edge,x,y)}}
+    local function put(owner,a,relative,edge,x,y,chained)
+        local ox,oy=auraPointShift(o,owner,buff,relative,chained)
+        plans[#plans+1]={owner=owner,points={point(owner,a,relative,edge,x+ox,y+oy)}}
     end
     local visual=L.ResolveNameVisualBounds(r,auraNameExtras(frame,r,o))
     local hasName=visual and valid(name)
@@ -749,6 +766,7 @@ local function auraPlans(frame,r,o,castFloor)
         right=(o.level~="inline" and o.level~="hide" and valid(level) and read(level,"IsShown")==true) and level or hp
     end
     local function side(owner,isLeft,native,force)
+        local ox,oy=L.GetAuraOffset(o,owner==buff and "buff" or "debuff")
         local side=isLeft and "left" or "right"
         local reference=isLeft and left or right
         local a=isLeft and "RIGHT" or "LEFT"
@@ -797,6 +815,7 @@ local function auraPlans(frame,r,o,castFloor)
         local dir=L.AuraDirection(position,kind)
         if position=="native" and kind=="buff" then side(owner,true,true,force)
         elseif position=="native" and kind=="debuff" then
+            local ox,oy=L.GetAuraOffset(o,kind)
             if force or ox~=0 or oy~=0 or hasName and (r.nameIntrinsic or visual.top>r.barTop and visual.extraHeight>0) then
                 local useName=hasName and visual.top>=r.barTop
                 plans[#plans+1]={owner=owner,points={
@@ -844,7 +863,6 @@ local function actualAuraPlans(frame,r,o,castFloor,label)
     if not valid(label) or read(label,"IsShown")==false then label=nil end
     local pad=auraPadding() or 2
     local gap=math.max(4,pad)
-    local ox,oy=option(o.auraX,0,-64,64),option(o.auraY,0,-64,64)
     local plans,conservative,uncertain={},false,{}
     local fs=number(frame,"GetEffectiveScale")
     local function ratio(obj)
@@ -865,9 +883,9 @@ local function actualAuraPlans(frame,r,o,castFloor,label)
         local sc=scale(obj)
         return {which,relative,to,x/sc,y/sc}
     end
-    local function put(obj,which,relative,to,x,y,shift)
-        if shift~=false then x,y=x+ox,y+oy end
-        plans[#plans+1]={owner=obj,points={point(obj,which,relative,to,x,y)}}
+    local function put(obj,which,relative,to,x,y,chained)
+        local ox,oy=auraPointShift(o,obj,buff,relative,chained)
+        plans[#plans+1]={owner=obj,points={point(obj,which,relative,to,x+ox,y+oy)}}
     end
     local function visible(obj)
         if not valid(obj) or read(obj,"IsShown")~=true or read(obj,"IsCollapsed")==true then return false end
@@ -934,6 +952,7 @@ local function actualAuraPlans(frame,r,o,castFloor,label)
         if h and h>0 and sc then return h*sc end
     end
     local function side(owner,isLeft,native,force)
+        local ox,oy=L.GetAuraOffset(o,owner==buff and "buff" or "debuff")
         local which=isLeft and "RIGHT" or "LEFT"
         local rel=isLeft and "LEFT" or "RIGHT"
         local sideName=isLeft and "Left" or "Right"
@@ -1034,6 +1053,7 @@ local function actualAuraPlans(frame,r,o,castFloor,label)
     -- native left edge; when the name's rect is secret the stable name
     -- anchor and actual vertical edge remain available to the engine.
     local function vertical(owner,above,native,force)
+        local ox,oy=L.GetAuraOffset(o,owner==buff and "buff" or "debuff")
         local sv=above and "Top" or "Bottom"
         local sign=above and 1 or -1
         local target=fld(cast,"CastTargetNameText")
@@ -1381,31 +1401,31 @@ local function nativeNumber(t,k)
     local v=fld(t,k)
     if num(v) then return v end
 end
+local nativeKeys={"insetWidth","castBarHeight","castIconHeight","healthBarHeight","healthBarFontHeight",
+    "castBarToHealthBarSpacing","healthBarToNameAboveSpacing","horizontalScale","verticalScale","playerLevelDiffWidth"}
+local previewMap={insetWidth="inset",castBarHeight="cHeight",castIconHeight="cIcon",healthBarHeight="hHeight",healthBarFontHeight="nHeight",
+    castBarToHealthBarSpacing="castGap",healthBarToNameAboveSpacing="nameGap",horizontalScale="horizontal",verticalScale="vertical",playerLevelDiffWidth="levelWidth"}
+local nativeFlags={"useClassicHealthBar","useClassicCastBar","spellNameInsideCastBar"}
 local function nativeInputs(frame)
     local n=NamePlateSetupOptions
     local api=C_NamePlate and C_NamePlate.GetNamePlateSize
     if type(api)~="function" or not n or secret(n) then return end
     local ok,rw,rh=pcall(api)
     if not ok or not num(rw) or not num(rh) or rw<=4 or rh<=4 then return end
-    local names={"insetWidth","castBarHeight","castIconHeight","healthBarHeight","healthBarFontHeight",
-        "castBarToHealthBarSpacing","healthBarToNameAboveSpacing","horizontalScale","verticalScale","playerLevelDiffWidth"}
-    local mapped={insetWidth="inset",castBarHeight="cHeight",castIconHeight="cIcon",healthBarHeight="hHeight",healthBarFontHeight="nHeight",
-        castBarToHealthBarSpacing="castGap",healthBarToNameAboveSpacing="nameGap",horizontalScale="horizontal",verticalScale="vertical",playerLevelDiffWidth="levelWidth"}
     local d={rw=rw,rh=rh}
     local sample
-    for _,k in ipairs(names) do
+    for _,k in ipairs(nativeKeys) do
         d[k]=nativeNumber(n,k)
         if d[k]==nil then
             if not sample and Dock.NameplatePreviewGeometry then
                 local ok,v=pcall(Dock.NameplatePreviewGeometry.Resolve,Dock.NameplatePreviewGeometry,{style="native"},{})
                 if ok and type(v)=="table" then sample=v end
             end
-            d[k]=sample and val(sample[mapped[k]],nil)
+            d[k]=sample and val(sample[previewMap[k]],nil)
         end
         if d[k]==nil then return end
     end
-    local flags={"useClassicHealthBar","useClassicCastBar","spellNameInsideCastBar"}
-    for _,k in ipairs(flags) do local v=fld(n,k);if type(v)~="boolean" then return end;d[k]=v end
+    for _,k in ipairs(nativeFlags) do local v=fld(n,k);if type(v)~="boolean" then return end;d[k]=v end
     d.nameStyle=nativeNumber(n,"unitNameAnchorStyle")
     if not d.nameStyle then return end
     local constants=NamePlateConstants and fld(NamePlateConstants,"NAME_ANCHOR_STYLES")
@@ -1516,7 +1536,7 @@ local function trustedBase(plate,frame)
     local parent=read(frame,"GetParent")
     return parent==nil or parent==plate
 end
-local function knownRestore(frame,s,currentPlate)
+local function knownRestore(frame,s,currentPlate,dimensions)
     local parent=read(frame,"GetParent")
     currentPlate=currentPlate or parent
     if not trustedBase(currentPlate,frame) then knownPending[frame]=s;return false end
@@ -1534,7 +1554,7 @@ local function knownRestore(frame,s,currentPlate)
     end
     if not next(s.edits) then knownStates[frame]=nil;knownPending[frame]=nil;return true end
     if combat() then knownPending[frame]=s;return false end
-    local d=nativeInputs(frame)
+    local d=dimensions or nativeInputs(frame)
     if not d then knownPending[frame]=s;return false end
     local H,C,hp,cast,name=knownObjects(frame)
     local e=s.edits
@@ -1589,10 +1609,6 @@ function L:NativeLayoutChanged(frame,kind)
     s.signature=nil
     if kind=="hit" then
         s.edits.hit=nil
-    elseif kind=="auras" then
-        -- WoW chose different enabled aura groups. Recompute their two
-        -- holder positions, but don't pretend the name/bar was reset.
-        return
     else
         -- Native geometry may have restored a two-point font box during
         -- combat. Don't promise intrinsic RIGHT attachment until reapplying.
@@ -1613,13 +1629,14 @@ local function effectiveAdaptive(d,o,visible,measured,allowOverflow)
     local suffix=o.level=="inline" and option(o.inlineSuffixWidth,0,0,256) or 0
     return adaptiveSide(measured,suffix,span)
 end
+local layoutKeys={"style","width","height","offsetX","offsetY","castScale","namePosition","nameAlign","nameX","nameY","level","markerScale","auraScale","inlineSuffixWidth","_fdFinalizeAuras"}
 local function editSignature(d,o,visible,measured,allowOverflow,auraSignature)
-    local parts={d.rw,d.rh,d.reserve,d.insetWidth,d.C.t,d.H.b,d.H.t,d.nameStyle,d.align,d.name.t,tostring(d.only),tostring(visible)}
-    for _,k in ipairs({"style","width","height","offsetX","offsetY","castScale","namePosition","nameAlign","nameX","nameY","level","markerScale","auraScale","inlineSuffixWidth","_fdFinalizeAuras"}) do
+    local parts={tostring(allowOverflow),d.hp.l,d.hp.r,d.hp.b,d.cast.l,d.cast.r,d.cast.b,d.cast.t,d.healthBarFontHeight,d.rw,d.rh,d.reserve,d.insetWidth,d.C.t,d.H.b,d.H.t,d.nameStyle,d.align,d.name.t,tostring(d.only),tostring(visible)}
+    for _,k in ipairs(layoutKeys) do
         parts[#parts+1]=tostring(o[k] or "")
     end
     if not o._fdFinalizeAuras then
-        for _,k in ipairs({"auraPosition","auraVisibility","auraX","auraY","auraOrder","auraMode","buffPosition","debuffPosition"}) do parts[#parts+1]=tostring(o[k] or "") end
+        for _,k in ipairs({"auraPosition","auraVisibility","auraX","auraY","auraOrder","auraMode","buffPosition","debuffPosition","buffX","buffY","debuffX","debuffY"}) do parts[#parts+1]=tostring(o[k] or "") end
     end
     if o.nameAlign=="adaptive" then parts[#parts+1]=effectiveAdaptive(d,o,visible,measured,allowOverflow) end
     if auraSignature then parts[#parts+1]=auraSignature end
@@ -1641,7 +1658,7 @@ local function nativeApply(plate,frame,role,o,healthVisible,d)
     local s=knownStates[frame]
     if not trustedBase(plate,frame) then return end
     if s and (knownPending[frame] or s.plate~=plate or s.role~=role) then
-        if not knownRestore(frame,s,plate) then return end
+        if not knownRestore(frame,s,plate,d) then return end
         s=nil
     end
     if not s then s={plate=plate,role=role,issues={},edits={},inlineAvailable=false};knownStates[frame]=s end
@@ -1655,6 +1672,15 @@ local function nativeApply(plate,frame,role,o,healthVisible,d)
         if measured==nil then measured=number(name,"GetUnboundedStringWidth") end
     end
     local canHit=read(plate,"CanChangeHitTestPoints")==true
+    -- When aura placement runs after the inline label, its bounds are
+    -- measured there. Only the immediate path needs a solved layout for
+    -- the signature. Keep final aura reconciliation on every refresh.
+    local immediate=hasOrdinary and not o._fdFinalizeAuras
+    local sig
+    if not immediate then
+        sig=editSignature(d,o,healthVisible,measured,canHit)
+        if s.signature==sig then return s.result end
+    end
     local B,K,N=d.hp,d.cast,d.name
     local input={rootWidth=d.rw,rootHeight=d.rh,barLeft=B.l,barRight=B.r,barBottom=B.b,barTop=B.t,
         castLeft=K.l,castRight=K.r,castBottom=K.b,castTop=K.t,
@@ -1677,7 +1703,7 @@ local function nativeApply(plate,frame,role,o,healthVisible,d)
                 tostring(visual.align)},"/")
         else auraSignature="name-hidden" end
     end
-    local sig=editSignature(d,o,healthVisible,measured,canHit,auraSignature)
+    sig=sig or editSignature(d,o,healthVisible,measured,canHit,auraSignature)
     if combat() then
         if s.signature~=sig then
             s.issues={};blocked(s,o,"Layout edits apply after combat")
@@ -1688,7 +1714,7 @@ local function nativeApply(plate,frame,role,o,healthVisible,d)
     -- Restore a previously customized native shape before rebuilding from
     -- the current static stock baseline. Avoid cumulative offsets.
     if next(s.edits) or s.scaleProps then
-        if not knownRestore(frame,s,plate) then return end
+        if not knownRestore(frame,s,plate,d) then return end
         s={plate=plate,role=role,issues={},edits={},inlineAvailable=false};knownStates[frame]=s
     end
     s.signature=sig;s.issues={}
@@ -1778,7 +1804,7 @@ local function nativeApply(plate,frame,role,o,healthVisible,d)
     end
     if not (nameOK and healthOK and castOK) then
         local issues=s.issues
-        if knownRestore(frame,s,plate) then
+        if knownRestore(frame,s,plate,d) then
             -- Name/hit denial must not cancel otherwise valid native width
             -- and height. Retry once with only the problematic special name
             -- removed; keep direct independent text alignment.
@@ -1788,13 +1814,20 @@ local function nativeApply(plate,frame,role,o,healthVisible,d)
                 local rr=nativeApply(plate,frame,role,plain,healthVisible,d)
                 local nextState=knownStates[frame]
                 if nextState then
-                    nextState.signature=sig
+                    -- The fallback solved the plain name, not the requested
+                    -- inline plan. Permit the next verified attempt to solve it.
+                    if o.level=="inline" then
+                        nextState.signature=nil
+                        nextState.inlineAvailable=false
+                    else nextState.signature=sig end
                     for k,v in pairs(issues) do nextState.issues[k]=v end
                     if o.level=="inline" then issue(nextState,"level","inline","auto","Native name placement unavailable") end
                 end
                 return rr or r
             end
-            s={plate=plate,role=role,issues=issues,edits={},signature=sig,inlineAvailable=false};knownStates[frame]=s
+            s={plate=plate,role=role,issues=issues,edits={},inlineAvailable=false}
+            if o.level~="inline" then s.signature=sig end
+            knownStates[frame]=s
             if o.nameAlign and o.nameAlign~="native" and attempt(name,"SetJustifyH",requestedAlign) then
                 s.edits.justify=true;s.issues.nameAlign=nil
             end
@@ -1853,14 +1886,21 @@ local function nativeApply(plate,frame,role,o,healthVisible,d)
 end
 local function auraFailure(s,o,reason)
     if not s then return end
+    for _,k in ipairs({"auraX","auraY","buffX","buffY","debuffX","debuffY","buffPosition","debuffPosition"}) do s.issues[k]=nil end
     issue(s,"auraPosition",o.auraPosition or "native","native",reason)
     if o.auraMode=="separate" then
         local p=L.GetAuraPositions(o)
         issue(s,"buffPosition",p.buff,"native",reason)
         issue(s,"debuffPosition",p.debuff,"native",reason)
-    end
-    for _,k in ipairs({"auraX","auraY"}) do
-        if num(o[k]) and o[k]~=0 then issue(s,k,o[k],0,reason) end
+        for _,kind in ipairs({"buff","debuff"}) do
+            local x,y=L.GetAuraOffset(o,kind)
+            if x~=0 then issue(s,kind.."X",x,0,reason) end
+            if y~=0 then issue(s,kind.."Y",y,0,reason) end
+        end
+    else
+        for _,k in ipairs({"auraX","auraY"}) do
+            if num(o[k]) and o[k]~=0 then issue(s,k,o[k],0,reason) end
+        end
     end
 end
 function L:NativeAuraApplyFailed(frame,role,o)
@@ -1873,18 +1913,22 @@ function L:FinalizeAuraPlacement(plate,frame,role,o,label,styleVisible,visible)
     o=o or {}
     local known=knownStates[frame]
     local s=known or active[frame]
+    if o._fdLayoutDeferred or pending[frame] or knownPending[frame] then return true end
     if not s or s.plate~=plate or s.role~=role or not valid(frame) or not valid(plate) then return true end
     if not s.result or s.result.onlyName or read(frame,"IsShowOnlyName")==true then return true end
     if combat() then
         -- Already committed real edge anchors follow actual name/label size;
         -- never attempt new native protected layout during lockdown.
         local pos=L.GetAuraPositions(o)
-        if not s.auraPlan and (pos.buff~="native" or pos.debuff~="native") then
+        local bx,by=L.GetAuraOffset(o,"buff")
+        local dx,dy=L.GetAuraOffset(o,"debuff")
+        if not s.auraPlan and (pos.buff~="native" or pos.debuff~="native" or bx~=0 or by~=0 or dx~=0 or dy~=0) then
             auraFailure(s,o,"Aura placement applies after combat")
         end
         return true
     end
-    local d=known and nativeInputs(frame)
+    local d=known and (o._fdDimensions or nativeInputs(frame))
+    o._fdDimensions=nil
     if known and (not d or not trustedBase(plate,frame)) then return true end
     local plans,conservative,uncertain=actualAuraPlans(frame,s.result,o,s.auraFloor,label)
     if not plans then auraFailure(s,o,"Native aura holders unavailable");return false end
@@ -1941,6 +1985,7 @@ function L:FinalizeAuraPlacement(plate,frame,role,o,label,styleVisible,visible)
     s.auraPlan=wanted
     s.issues.auraPosition=nil;s.issues.auraX=nil;s.issues.auraY=nil
     s.issues.buffPosition=nil;s.issues.debuffPosition=nil
+    s.issues.buffX=nil;s.issues.buffY=nil;s.issues.debuffX=nil;s.issues.debuffY=nil
     if conservative then
         local reason="Native bounds unreadable; conservative edge clearance"
         issue(s,"auraPosition",o.auraPosition or "native",o.auraPosition or "native",reason)
@@ -1954,7 +1999,26 @@ function L:FinalizeAuraPlacement(plate,frame,role,o,label,styleVisible,visible)
 end
 function L:Apply(plate,frame,role,o,healthVisible)
     local d=nativeInputs(frame)
-    if d and trustedBase(plate,frame) then return nativeApply(plate,frame,role,o,healthVisible,d) end
+    -- The runtime gives each pass a fresh render table. Never cache
+    -- dimensions on the pooled frame or carry them across events.
+    if o._fdFinalizeAuras then o._fdDimensions=nil;o._fdLayoutDeferred=nil end
+    if d and trustedBase(plate,frame) then
+        if active[frame] and (combat() or not graphRestore(self,plate,frame)) then
+            if o._fdFinalizeAuras then o._fdLayoutDeferred=true end
+            return
+        end
+        if o._fdFinalizeAuras then o._fdDimensions=d end
+        return nativeApply(plate,frame,role,o,healthVisible,d)
+    end
+    -- Native edits need current stock dimensions to undo safely. Do not
+    -- record those edits as the fallback's baseline during a read failure.
+    local s=knownStates[frame]
+    if s then
+        if next(s.edits) or s.scaleProps or not knownRestore(frame,s,plate) then
+            if o._fdFinalizeAuras then o._fdLayoutDeferred=true end
+            return
+        end
+    end
     -- Older/partially mocked builds may still expose readable anchor graphs.
     return graphApply(self,plate,frame,role,o,healthVisible)
 end
@@ -1972,12 +2036,26 @@ function L:GetStatus(role)
     end
     return result
 end
+-- Inline text/alpha suppression can fail after the geometry itself
+-- succeeded. Expose this independently of stale layout and aura receipts.
+function L:InlinePresentationStatus(frame,role,reason)
+    local s=knownStates[frame] or active[frame]
+    if not s or s.role~=role then return end
+    if s.inlineFailure and s.issues.level==s.inlineFailure then s.issues.level=nil end
+    s.inlineFailure=nil
+    if reason and not s.issues.level then
+        issue(s,"level","inline","auto",reason)
+        s.inlineFailure=s.issues.level
+    end
+end
 function L:IsInlineAvailable(frame)
+    if pending[frame] or knownPending[frame] then return false end
     local s=knownStates[frame]
     if s then return s.inlineAvailable==true end
     return graphInline(self,frame)
 end
 function L:GetInlineMetrics(frame)
+    if pending[frame] or knownPending[frame] then return nil end
     local s=knownStates[frame]
     if s and s.inlineNatural and s.inlineAvailable and s.result then
         return {align=s.result.nameAlign,intrinsic=true,reserved=false}

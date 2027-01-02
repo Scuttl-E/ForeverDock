@@ -234,8 +234,9 @@ function G:Resolve(opts,context)
     local markerX=nativeOnly and nameAnchorX or healthX-healthW*.5-markerSize*.5
     local markerY=nativeOnly and nameCY+nameH*.5+10+markerSize*.5 or healthY
     local rankAllowed=(role=="enemyNpc" or role=="friendlyNpc") and cbit("nameplateInfoDisplay","NamePlateInfoDisplay","RarityIcon")~=false
-    local showRank=rankAllowed and opts.rank~="hide" and (rank=="elite" or rank=="rare" or context.exampleRank==true)
+    local showRank=rankAllowed and opts.rank~="hide" and (rank=="elite" or rank=="rare" or rank=="boss" or context.exampleRank==true)
     local showMarker=marker==true
+    if showMarker then showRank=false end
     -- Custom rank texture itself is stock 20px × 1.35; its frame, aura
     -- anchors, raid marker priority and Native style remain unchanged.
     if showRank and (opts.style=="classic" or opts.style=="modern") then
@@ -266,7 +267,7 @@ function G:Resolve(opts,context)
     local basePad=math.max(0,base.auraGap)
     local auraSamples={}
     local ordinaryIndex=0
-    local firstKind,firstX,firstY,firstSize
+    local firstKind,firstX,firstY,firstSize,firstOffsetX,firstOffsetY
     local nativeControlSize=0
     for _,kind in ipairs(auraKindsVisible) do
         if kind=="loss" then nativeControlSize=math.max(nativeControlSize,auraSize*30/25)
@@ -292,6 +293,16 @@ function G:Resolve(opts,context)
         if ordinary then ordinaryIndex=ordinaryIndex+1 end
         local position=ordinary and positions[kind] or "native"
         local chained=ordinary and togetherDirection and firstKind~=nil
+        local ox,oy=0,0
+        if ordinary then
+            if layout and layout.GetAuraOffset then ox,oy=layout.GetAuraOffset(opts,kind)
+            else
+                ox,oy=clamp(opts.auraX,0,-64,64),clamp(opts.auraY,0,-64,64)
+                if opts.auraMode=="separate" then
+                    ox,oy=clamp(opts[kind.."X"],ox,-64,64),clamp(opts[kind.."Y"],oy,-64,64)
+                end
+            end
+        end
         local ax=healthX-healthW*.5+size*.5
         local ay=math.max(healthY+healthH*.5,nameCY+nameH*.5)+basePad+size*.5
         if kind=="buff" then ax=leftEdge-rw*.5-5-size*.5;ay=healthY
@@ -308,7 +319,7 @@ function G:Resolve(opts,context)
                 nameRenderedWidth=nameExtras.nameRenderedWidth,nameHeight=nameExtras.nameHeight,
                 nativeNameIntrinsic=nameExtras.nativeNameIntrinsic,nameBottomPinned=nameExtras.nameBottomPinned,
                 inlineSuffixWidth=nameExtras.inlineSuffixWidth,inlineHeight=nameExtras.inlineHeight,
-                auraX=ordinary and clamp(opts.auraX,0,-64,64) or 0,auraY=ordinary and clamp(opts.auraY,0,-64,64) or 0})
+                auraX=ox,auraY=oy,firstOffsetX=firstOffsetX,firstOffsetY=firstOffsetY})
             if type(resolved)=="table" and n(resolved.x) and n(resolved.y) then ax,ay=resolved.x-rw*.5,resolved.y-rh*.5 end
         elseif position=="above" then ax=healthX;ay=math.max(healthY+healthH*.5,nameCY+nameH*.5)+basePad+size*.5
         elseif position=="below" then ax=healthX;ay=math.min(healthY-healthH*.5,castCY-castHeightApplied*.5,nameCY-nameH*.5)-basePad-size*.5
@@ -316,14 +327,15 @@ function G:Resolve(opts,context)
         elseif position=="right" then ax=healthX+healthW*.5+base.reserve+basePad+size*.5;ay=healthY end
         if chained and not (layout and layout.ResolveAuraPosition) then
             local dir=direction(position,kind)
-            ax,ay=firstX-rw*.5,firstY-rh*.5
+            ax,ay=firstX-rw*.5+ox-firstOffsetX,firstY-rh*.5+oy-firstOffsetY
             local d=(firstSize+size)/2+2
             if dir=="left" then ax=ax-d elseif dir=="right" then ax=ax+d
             elseif dir=="above" then ay=ay+d elseif dir=="below" then ay=ay-d end
-        end
+        elseif not (layout and layout.ResolveAuraPosition) then ax,ay=ax+ox,ay+oy end
         auraSamples[#auraSamples+1]={kind=kind,size=size,x=ax,y=ay}
         if ordinary and not firstKind then
             firstKind,firstX,firstY,firstSize=kind,ax+rw*.5,ay+rh*.5,size
+            firstOffsetX,firstOffsetY=ox,oy
         end
     end
     local firstAura=auraSamples[1]

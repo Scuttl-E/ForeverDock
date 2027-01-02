@@ -81,20 +81,9 @@ local function snapshot(o,kind)
     elseif kind=="size" then
         local w,h=get(o,"GetWidth"),get(o,"GetHeight")
         if number(w) and number(h) then return {w,h} end
-    elseif kind=="points" then
-        if get(o,"GetNumPoints")~=2 then return end
-        local p={}
-        for i=1,2 do
-            local ok,key,relative,anchor,x,y=call(o,"GetPoint",i)
-            if not ok or not public(key) or not public(relative) or not public(anchor) or not relative or not number(x) or not number(y) then return end
-            if key~="TOPLEFT" and key~="BOTTOMRIGHT" then return end
-            p[key]={relative,anchor,x,y}
-        end
-        local tl,br=p.TOPLEFT,p.BOTTOMRIGHT
-        if tl and br then return {tl[1],tl[2],tl[3],tl[4],br[1],br[2],br[3],br[4]} end
     end
 end
-local function put(o,kind,v,old)
+local function put(o,kind,v)
     if not v or not valid(o) then return false end
     if kind=="alpha" then return write(o,"SetAlpha",v[1])
     elseif kind=="texture" then return write(o,v[1]=="atlas" and "SetAtlas" or "SetTexture",v[2])
@@ -102,27 +91,7 @@ local function put(o,kind,v,old)
     elseif kind=="slice" then return write(o,"SetTextureSliceMargins",unpack(v))
     elseif kind=="center" then return write(o,"SetPoint","CENTER",v[1],v[2],v[3],v[4])
     elseif kind=="size" then return write(o,"SetSize",v[1],v[2])
-    elseif kind=="points" then
-        if not write(o,"SetPoint","TOPLEFT",v[1],v[2],v[3],v[4]) then return false end
-        if not write(o,"SetPoint","BOTTOMRIGHT",v[5],v[6],v[7],v[8]) then
-            if old then write(o,"SetPoint","TOPLEFT",old[1],old[2],old[3],old[4]) end
-            return false
-        end
-        return true
     end
-end
--- Native relayout may reset just one corner. For each anchored corner keep
--- the genuine baseline while that corner is ours; never rebase the other
--- still-owned corner to a custom offset or clobber a foreign corner.
-local function mergePoints(now,last,base)
-    if not now or not last or not base then return now end
-    local out={}
-    for i=1,8,4 do
-        local same=eq({now[i],now[i+1],now[i+2],now[i+3]},{last[i],last[i+1],last[i+2],last[i+3]})
-        local src=same and base or now
-        for j=i,i+3 do out[j]=src[j] end
-    end
-    return out
 end
 local function release(s,k)
     local r=s[k]; if not r then return true end
@@ -138,13 +107,10 @@ local function release(s,k)
         return false
     end
     local goal=r.base
-    if r.kind=="points" and r.last then
-        goal=mergePoints(now,r.last,r.base)
-        if eq(now,goal) then s[k]=nil;return true end
-    elseif not eq(now,r.last) then
+    if not eq(now,r.last) then
         if not r.uncertain or not eq(now,r.want) then s[k]=nil; return true end
     end
-    if not put(r.o,r.kind,goal,now) then return false end
+    if not put(r.o,r.kind,goal) then return false end
     local got=snapshot(r.o,r.kind)
     if not got or not eq(got,goal) then return false end
     s[k]=nil; return true
@@ -156,12 +122,12 @@ local function claim(s,k,o,kind,want)
     if not want then return release(s,k) end
     local r=s[k]
     if r and r.o~=o then if not release(s,k) then return false end; r=nil end
-    local now=snapshot(o,kind); if not now then return false end
+    local now=snapshot(o,kind)
+    if not now then return false,r and not r.uncertain and eq(r.want,want) and "unreadable" end
     if r and eq(now,r.last) and eq(want,r.want) then return true end
     local base=r and eq(now,r.last) and r.base or now
-    if r and kind=="points" and r.last then base=mergePoints(now,r.last,r.base) end
     if eq(now,want) then return true end
-    local ok=put(o,kind,want,now)
+    local ok=put(o,kind,want)
     local got=snapshot(o,kind)
     local accepted=ok and got and (eq(got,want) or (kind=="texture" and want[1]=="file" and got[1]=="file" and not eq(now,got)))
     if accepted then s[k]={o=o,kind=kind,base=base,last=got,want=want}; return true end
@@ -171,7 +137,7 @@ local function claim(s,k,o,kind,want)
     elseif not got then
         -- Do not forget a write just because its verification became secret.
         -- Roll back synchronously while no other writer could have intervened.
-        put(o,kind,base,now)
+        put(o,kind,base)
         local after=snapshot(o,kind)
         if after and eq(after,base) then s[k]=nil
         else s[k]={o=o,kind=kind,base=base,last=after,want=want,uncertain=true} end
@@ -235,7 +201,8 @@ local function replaceTexture(s,k,o,path,edge)
         s[k]=nil; r=nil
     end
     if not path then return true end
-    local now=readTexture(o,edge); if not now then return false end
+    local now=readTexture(o,edge)
+    if not now then return false,r and (not r.uncertain or r.nativeResetConfirmed) and r.path==path and "unreadable" end
     if r and sameTexture(now,r.last) and not r.uncertain and r.path==path then return true end
     local base=now
     if r and r.last and eq(now.tex,r.last.tex) then
@@ -279,10 +246,15 @@ local metals={elite={.98,.77,.32},rare={.76,.86,.96},rareelite={.92,.81,.55},wor
 local rimKeys={"top","bottom","left","right"}
 local function allPoints(t,bar) t:SetAllPoints(bar) end
 local function initArt(bar)
-    local p={masks={}}
+    -- Resume the same private texture pack after a partial allocation
+    -- failure, rather than leaking another pack on each attempt.
+    local p=art[bar] or {masks={}}
     art[bar]=p
     local function tex(k,layer,sublevel)
-        local t=bar:CreateTexture(nil,layer,nil,sublevel); t:Hide();p[k]=t;return t
+        local t=p[k]
+        if not t then t=bar:CreateTexture(nil,layer,nil,sublevel);p[k]=t end
+        t:Hide()
+        return t
     end
     local channel=tex("channel","BACKGROUND",-7)
     channel:SetTexture(Dock.Theme and Dock.Theme.MeterChannel or media.."MeterChannel.tga")
@@ -291,9 +263,10 @@ local function initArt(bar)
     allPoints(well,bar)
     if Dock.Theme and Dock.Theme.Color then Dock.Theme.Color(well,"SetColorTexture","meterWell",0,0,0,0)
     else well:SetColorTexture(0,0,0,.25) end
-    local mask=bar:CreateMaskTexture()
+    local mask=p.mask
+    if not mask then mask=bar:CreateMaskTexture();p.mask=mask end
     mask:SetTexture(Dock.Theme and Dock.Theme.MeterMask or media.."MeterMask.tga","CLAMPTOBLACKADDITIVE","CLAMPTOBLACKADDITIVE")
-    allPoints(mask,bar); well:AddMaskTexture(mask); p.mask=mask
+    allPoints(mask,bar); if not p.wellMasked then well:AddMaskTexture(mask); p.wellMasked=true end
     local track=tex("track","BACKGROUND",-5);track:SetColorTexture(.055,.05,.06,1);allPoints(track,bar)
     for _,key in ipairs(rimKeys) do
         local t=tex(key,"ARTWORK",4); t:SetColorTexture(.20,.20,.20,1)
@@ -313,12 +286,36 @@ local function initArt(bar)
     p.ready=true
     return p
 end
+-- The acquired native health/cast child may be safe for purely
+-- decorative, private Texture regions even while the native base's C++
+-- hit-test/positioning state is locked. Require exact current ownership and
+-- a public non-protected visual child before allocating during combat.
+local function visualAllocAllowed(bar)
+    if get(bar,"IsProtected")~=false then return false end
+    local holder=get(bar,"GetParent")
+    if not valid(holder) then return false end
+    local frame=get(holder,"GetParent")
+    if not valid(frame) then return false end
+    local plate=get(frame,"GetParent")
+    if not valid(plate) or field(plate,"UnitFrame")~=frame then return false end
+    return (field(frame,"HealthBarsContainer")==holder and field(holder,"healthBar")==bar)
+        or (field(frame,"CastBarsContainer")==holder and field(holder,"castBar")==bar)
+end
 local function getArt(bar,preview)
     if not valid(bar) then return end
     local p=art[bar]
-    if p then return p.ready and p or nil end
-    if not preview and combat() then return end
-    local ok,v=pcall(initArt,bar); if ok then return v end
+    if p and p.ready then return p end
+    local locked=not preview and combat()
+    if locked and not visualAllocAllowed(bar) then return nil,"combat visual allocation unavailable" end
+    -- An actual rejected allocation/initialization is retried only once
+    -- outside combat, using the already-created regions. No event-rate
+    -- retry loop or repeat allocation of an incomplete pack.
+    if p and (locked or p.failedOOC) then return nil,"visual pack awaiting safe retry" end
+    local ok,v=pcall(initArt,bar)
+    if ok then return v end
+    p=art[bar]
+    if p then p.failedOOC=not locked end
+    return nil,"visual initialization denied"
 end
 local function setShown(o,yes)
     local was=get(o,"IsShown")
@@ -448,6 +445,7 @@ function Style:PaintPreview(bar,style,visible,rank,state,kind)
     paint(p,style,rank,kind~="cast" and state or nil)
 end
 
+local BOSS_RANK_ATLAS="ui-hud-nameplates-levelindicator-skull"
 local atlasRank={
     ["nameplates-icon-elite-gold"]="elite",
     ["nameplates-icon-elite-silver"]="rareelite",
@@ -550,7 +548,9 @@ local function paintRankIcon(state,frame,enabled)
         return release(state.props,key)
     end
     local actual=get(icon,"GetAtlas")
-    if actual and not atlasRank[actual] then return release(state.props,key) end
+    local bossReceipt=state.props.rankBossAtlas
+    local ownedBoss=actual==BOSS_RANK_ATLAS and bossReceipt and bossReceipt.o==icon
+    if actual and not atlasRank[actual] and not ownedBoss then return release(state.props,key) end
     -- These are the actual unscaled 20x20 texture dimensions in Camelot XML.
     -- Native ClassificationFrame:SetScale still supplies the user's size.
     return knownGlyphProperty(state.props,key,icon,"size",{27,27},{20,20})
@@ -622,8 +622,58 @@ local function badgeSelection(level,hp,border)
 end
 local active=setmetatable({}, {__mode="k"})
 local pending={}
+local healthArt=setmetatable({}, {__mode="k"})
+local healthPending={}
+-- Test-only aggregate diagnostics. No names, tokens, values, timers or logs.
+local healthCounts, healthTrail={},{}
+local testDiagnostic=type(addonName)=="string" and addonName:sub(-4)=="Test"
+function Style:HealthNote(reason)
+    if not testDiagnostic then return end
+    healthCounts[reason]=math.min(9999,(healthCounts[reason] or 0)+1)
+    local last=healthTrail[#healthTrail]
+    if last and last.reason==reason then last.count=math.min(9999,last.count+1)
+    else
+        if #healthTrail>=12 then table.remove(healthTrail,1) end
+        healthTrail[#healthTrail+1]={reason=reason,count=1}
+    end
+end
+function Style:HealthDiagnostic()
+    local result={};for k,v in pairs(healthCounts) do result[k]=v end;return result
+end
+if testDiagnostic and type(SlashCmdList)=="table" then
+    local key=addonName:upper().."PLATEHEALTH"
+    _G["SLASH_"..key.."1"]="/fdtplatehealth"
+    SlashCmdList[key]=function(message)
+        if message=="reset" then
+            healthCounts,healthTrail={},{}
+            print(addonName.." plate health diagnostic reset.")
+            return
+        end
+        local lines={};for reason,count in pairs(healthCounts) do lines[#lines+1]=reason..": "..count end
+        table.sort(lines)
+        print(addonName.." plate health: "..(#lines>0 and table.concat(lines,"; ") or "No recorded events"))
+        local trail={};for _,r in ipairs(healthTrail) do trail[#trail+1]=r.reason.." ("..r.count..")" end
+        if #trail>0 then print("Recent: "..table.concat(trail," > ")) end
+    end
+end
+-- 71619 NamePlateUnitFrameMixin:UpdateAnchors rewrites its static health
+-- texture (stock Classic file or stock Modern atlas). A post-hook proves
+-- the write occurred; remember just that exact public native recipe.
+function Style:NativeHealthReset(frame,plate)
+    local s=healthArt[frame]
+    if not s or s.plate~=plate or healthPending[frame] or not valid(frame) or not valid(plate) then return end
+    local bar=field(field(frame,"HealthBarsContainer"),"healthBar")
+    local receipt=s.textures.hpFill
+    local fill=field(bar,"barTexture")
+    local classic=field(NamePlateSetupOptions,"useClassicHealthBar")
+    if not receipt or not valid(bar) or bar~=s.bar or fill~=receipt.o or not valid(fill) or type(classic)~="boolean" then return end
+    s.nativeHealthReset={o=fill,base={tex=classic and {"file","Interface\\TargetingFrame\\UI-TargetingFrame-BarFill"}
+        or {"atlas","UI-HUD-CoolDownManager-Bar"}}}
+    self:HealthNote("native static fill reset")
+end
 local function restoreSkin(state,prefix)
     local ok=true
+    if prefix=="hp" or prefix=="" then state.nativeHealthReset=nil end
     if (prefix=="hp" or prefix=="") and state.bar then
         if hideArt(state.bar) then state.bar=nil else ok=false end
     end
@@ -638,27 +688,33 @@ local function restoreSkin(state,prefix)
     return ok
 end
 local function finish(frame,state,plate)
+    local isHealth=healthArt[frame]==state
+    local owners=isHealth and healthArt or active
+    local waiting=isHealth and healthPending or pending
     -- A pool handoff can reparent the same UnitFrame to a new accessible root.
     -- Never access a child through a forbidden current parent.
     local parent=get(frame,"GetParent")
     if plate and valid(plate) and field(plate,"UnitFrame")==frame and parent==plate then state.plate=plate end
-    if not valid(frame) or not valid(state.plate) or (parent and parent~=state.plate) then pending[frame]=state;return false end
-    if not restoreSkin(state,"") then pending[frame]=state;return false end
-    pending[frame]=nil;active[frame]=nil;return true
+    if not valid(frame) or not valid(state.plate) or (parent and parent~=state.plate) then waiting[frame]=state;return false end
+    if not restoreSkin(state,"") then waiting[frame]=state;return false end
+    waiting[frame]=nil;owners[frame]=nil;return true
 end
 local chrome={"bgTexture","Background","background","Border","border","BorderTexture"}
-local function hideChrome(state,prefix,owner)
+local function hideChrome(state,prefix,owner,confirm,frame,unit)
     local ok=true
     for _,key in ipairs(chrome) do
         local t=field(owner,key)
-        if get(t,"GetObjectType")=="Texture" and not claim(state.props,prefix..key,t,"alpha",{0}) then ok=false end
+        if t and not valid(t) then ok=false
+        elseif get(t,"GetObjectType")=="Texture" then
+            local accepted,reason=claim(state.props,prefix..key,t,"alpha",{0})
+            -- An optional backplate with an unchanged, previously verified
+            -- receipt can be left as-is. No write to an unreadable region.
+            if not accepted and not (reason=="unreadable" and confirm and confirm(frame,state.plate,state.role,unit)) then ok=false end
+        end
     end
     return ok
 end
-local function anchorBorder(s,k,t,bar,extra)
-    return claim(s,k,t,"points",{bar,"TOPLEFT",0,0,bar,"BOTTOMRIGHT",extra or 0,0})
-end
-local function skinBorder(state,prefix,owner,style,level,extra)
+local function skinBorder(state,prefix,owner,style,level)
     local border=field(owner,"selectedBorder")
     if not valid(border) then return false end
     -- The border texture and its anchors are separate capabilities. When the
@@ -677,14 +733,94 @@ local function readState(hp)
     if target==true then return "target" end
     if target==false and focus==true then return "focus" end
 end
-local function paintHealth(state,frame,hp,holder,style,rank,levelExtra)
-    local p=getArt(hp); if not p then return false end
-    if state.bar and state.bar~=hp and not restoreSkin(state,"hp") then return false end
+-- A native selection tick usually changes only visibility/tint. Verify
+-- actual texture ownership before skipping the full repair path.
+function Style:RefreshSelection(frame,plate,bar,verifyOnly)
+    local s=healthArt[frame]
+    if not s or not s.drawStyle or healthPending[frame] or s.plate~=plate or s.nativeHealthReset then return false end
+    local holder=field(frame,"HealthBarsContainer")
+    local known,widgets=pcall(function() return frame.widgetsOnlyMode end)
+    if not known or not public(widgets) or widgets or not valid(holder) then return false end
+    local hp=field(holder,"healthBar")
+    local fill=s.textures.hpFill
+    if not valid(hp) or s.bar~=hp or (bar and bar~=hp) or not fill or fill.uncertain
+        or get(frame,"IsShowOnlyName")~=false
+        or get(hp,"GetStatusBarTexture")~=fill.o or not valid(fill.o)
+        or not sameTexture(readTexture(fill.o,false),fill.last) then return false end
+    -- Recover a previously rejected backdrop on a native callback without
+    -- rebuilding layout or reapplying the fill.
+    local bg=field(hp,"bgTexture")
+    local alpha=valid(bg) and get(bg,"GetAlpha")
+    -- One recovery attempt between real repaints. A permanently denied
+    -- setter must not run on every hover, selection or damage tick.
+    if not s.backdropTried and (s.backdropPending or (number(alpha) and alpha~=0)) then
+        local barOK=hideChrome(s,"hpBar",hp)
+        local holderOK=hideChrome(s,"hpHolder",field(frame,"HealthBarsContainer"))
+        s.backdropPending=not barOK or not holderOK
+        s.backdropTried=s.backdropPending
+    end
+    local pack=art[hp]
+    if not pack or pack.mode~=s.drawStyle or (s.drawStyle=="classic"
+        and (pack.masks[fill.o]~=true or hasMask(fill.o,pack.mask)==false)) then return false end
+    if bar or verifyOnly then
+        local border=field(hp,"selectedBorder")
+        local receipt=s.textures.hpBorder
+        if border and (not receipt or receipt.uncertain or receipt.o~=border or not valid(border)
+            or not sameTexture(readTexture(border,receipt.edge),receipt.last)) then return false end
+        if verifyOnly then return true end
+        local fallback=(not border or get(hp,"ShouldUseSelectedBorder")==false) and readState(hp) or nil
+        selection(pack,s.drawStyle,fallback)
+    end
+    return true
+end
+local function paintHealth(state,frame,hp,holder,style,rank,levelExtra,confirm,unit)
+    local p,why=getArt(hp)
+    if not p then Style:HealthNote(why or "health art unavailable");return false end
+    if state.bar and state.bar~=hp and not restoreSkin(state,"hp") then Style:HealthNote("old health owner pending");return false end
     state.bar=hp
     local f=get(hp,"GetStatusBarTexture")
+    local reset=state.nativeHealthReset;state.nativeHealthReset=nil
+    local prior=state.textures.hpFill
+    if not valid(f) and prior and field(hp,"barTexture")==prior.o and valid(prior.o)
+        and confirm and confirm(frame,state.plate,state.role,unit) then
+        -- The explicit native texture field is the identical prior owned fill.
+        f=prior.o
+    end
     -- The native fill is static art on a genuine StatusBar; preserve its
     -- native colour and measurements. No replacement health calculations.
-    if not replaceTexture(state.textures,"hpFill",f,fillPath(style),false) then return false end
+    local filled,reason=replaceTexture(state.textures,"hpFill",f,fillPath(style),false)
+    if not filled then
+        -- The confirmed fill itself can become unreadable. Defer this paint;
+        -- restoring masks, border and backdrop would dismantle a working bar.
+        if reason~="unreadable" or not confirm or not confirm(frame,state.plate,state.role,unit) then
+            Style:HealthNote("fill paint unavailable")
+            return false
+        end
+        if reset and reset.o==f and prior and prior.o==f and valid(f) then
+            -- Native has actually reset this previously verified fill. Its
+            -- public static recipe is exact, even if the resulting texture
+            -- getter is temporarily opaque. No protected state/data read.
+            prior.base=reset.base
+            if not write(f,"SetTexture",fillPath(style)) then
+                Style:HealthNote("native fill repaint denied")
+                return false
+            end
+            local got=readTexture(f,false)
+            if got and not (eq(got.tex,prior.last.tex) or (got.tex[1]=="file" and got.tex[2]==prior.path)) then
+                Style:HealthNote("native fill repaint not accepted")
+                return false
+            end
+            -- Keep earlier verified custom receipt for safe later compare-
+            -- before-restore, even if this write could not be read back.
+            prior.uncertain=not got
+            prior.nativeResetConfirmed=true
+            if got then prior.last=got end
+            Style:HealthNote(got and "native fill repainted" or "native fill repainted; readback unavailable")
+        else
+            Style:HealthNote("fill read deferred")
+            return true
+        end
+    end
     local desired={}
     if style=="classic" then
         for _,t in pairs({f,field(hp,"deselectedOverlay"),field(frame,"selectionHighlight"),field(frame,"aggroFlash"),
@@ -696,12 +832,21 @@ local function paintHealth(state,frame,hp,holder,style,rank,levelExtra)
     -- Native secondary effects are independent. A denied optional absorb or
     -- overlay mask must not suppress the whole health skin. The primary
     -- Classic fill mask is essential; Modern must remove our old masks.
-    if (style=="classic" and p.masks[f]~=true) or (style=="modern" and not masksOK) then return false end
-    if not hideChrome(state,"hpBar",hp) or not hideChrome(state,"hpHolder",holder) then return false end
+    if (style=="classic" and p.masks[f]~=true) or (style=="modern" and not masksOK) then
+        Style:HealthNote("health mask unavailable");return false
+    end
+    -- Backdrops are cosmetic. A denied layer cannot revoke the fill.
+    local barOK=hideChrome(state,"hpBar",hp,confirm,frame,unit)
+    local holderOK=hideChrome(state,"hpHolder",holder,confirm,frame,unit)
+    state.backdropTried=nil
+    state.backdropPending=not barOK or not holderOK
+    if state.backdropPending then
+        Style:HealthNote("health backdrop unavailable")
+    end
     -- Important: actual FULL bar target/focus border, not selectionHighlight
     -- (an additive cue anchored to current health). WoW continues setting
     -- visibility/vertex colour, so the outline remains full at low HP.
-    skinBorder(state,"hp",hp,style,false,0)
+    skinBorder(state,"hp",hp,style,false)
     setExtent(p,hp,0,style)
     -- If even texture access is denied, retain the native selection cue;
     -- do not turn the entire plate back to Native for one optional layer.
@@ -726,14 +871,14 @@ local function nativeLevel(frame,opts,health,unit)
     if not valid(bg) then return nil,"native level art unavailable" end
     return level
 end
-local function paintLevel(state,level,style,opts)
-    if not state.bar or not valid(level) then return false,"native health or level unavailable" end
+local function paintLevel(state,level,style,opts,bar)
+    if not valid(bar) or not valid(level) then return false,"native health or level unavailable" end
     local bg=field(level,"playerLevelDiffIcon")
     if not valid(bg) then return false,"native level art unavailable" end
     if state.level and state.level~=level and not restoreSkin(state,"level") then return false,"previous level restore pending" end
     state.level=level
-    local w,h=metrics(level,state.bar,opts)
-    local p=levelPad(level,state.bar,style,w)
+    local w,h=metrics(level,bar,opts)
+    local p=levelPad(level,bar,style,w)
     local hidden,verified=false,false
     if p then hidden,verified=suppressLevelTexture(state.props,"levelBGAlpha",bg) end
     local border=field(level,"selectedBorder")
@@ -754,7 +899,7 @@ local function paintLevel(state,level,style,opts)
     setShown(p.bg,true)
     local centered=centerLevel(state,level,bg,p,w,h)
     local status=not centered and "close badge styled; native glyph centering unavailable" or verified and "close badge styled" or "close badge styled; opacity readback unavailable"
-    local known,selected,r,g,b=badgeSelection(level,state.bar,border)
+    local known,selected,r,g,b=badgeSelection(level,bar,border)
     if valid(border) and known then
         local suppressed=suppressLevelTexture(state.props,"levelBorderAlpha",border)
         if suppressed then
@@ -793,15 +938,21 @@ end
 function Style:Restore(plate,frame)
     if not public(frame) or not frame then return true end
     local state=active[frame]
-    local ok=not state or finish(frame,state,plate)
+    local hp=healthArt[frame]
+    local ok=not hp or finish(frame,hp,plate)
+    if state then finish(frame,state,plate) end
+    -- Layout owns its deferred edits through RetryRestores, independently
+    -- of this frame's next artwork assignment.
     local l=layout("Restore",plate,frame)
-    return ok and l~=false
+    if l==false then self:HealthNote("layout restore deferred") end
+    return ok
 end
 function Style:RetryRestores()
+    for f,s in pairs(healthPending) do finish(f,s,get(f,"GetParent")) end
     for f,s in pairs(pending) do finish(f,s,get(f,"GetParent")) end
     layout("RetryRestores")
 end
-function Style:HasPendingRestores() return next(pending)~=nil or layout("HasPendingRestores")==true end
+function Style:HasPendingRestores() return next(healthPending)~=nil or next(pending)~=nil or layout("HasPendingRestores")==true end
 function Style:HasLimitedPlate(role) return layout("HasLimitedPlate",role)==true end
 -- Read-only summaries for troubleshooting; no per-unit identity, names or
 -- restricted values are exposed and no printing/polling is performed.
@@ -812,16 +963,154 @@ function Style:LevelStatus(role)
     end
     return counts
 end
+-- WoW's real World Boss classification uses the same left gold
+-- marker as Elite. For custom styles replace that existing atlas only,
+-- rather than creating a new unit/marker or relocating the level glyph.
+-- This is called before level layout so a verified left skull can absorb
+-- the otherwise duplicate unknown-level skull.
+function Style:ReleaseBossRank(plate,frame)
+    local state=active[frame]
+    if not state then return true end
+    if state.plate~=plate or not valid(plate) or not valid(frame) or field(plate,"UnitFrame")~=frame then return false end
+    return release(state.props,"rankBossAtlas")
+end
+function Style:PrepareBossRank(plate,frame,role,opts,unit)
+    if not valid(plate) or not valid(frame) or field(plate,"UnitFrame")~=frame then return false end
+    local state=active[frame]
+    if state and (state.plate~=plate or pending[frame]) then return false end
+    local boss=false
+    if (role=="enemyNpc" or role=="friendlyNpc") and UnitClassification then
+        local ok,c=pcall(UnitClassification,unit)
+        boss=ok and public(c) and c=="worldboss"
+    end
+    local c=field(frame,"ClassificationFrame")
+    local icon=field(c,"classificationIndicator")
+    local actual=get(icon,"GetAtlas")
+    local markerAlpha=get(c,"GetAlpha")
+    local glyphAlpha=get(icon,"GetAlpha")
+    local receipt=state and state.props.rankBossAtlas
+    local existing=receipt and receipt.o==icon and not receipt.uncertain and actual==BOSS_RANK_ATLAS
+    -- Native owns rarity visibility and raid/PvP marker precedence. Never
+    -- invent a rank marker for an unknown/hidden/native-forbidden unit.
+    local okWidget,widgets=pcall(function()return frame.widgetsOnlyMode end)
+    if get(frame,"IsShowOnlyName")~=false or not okWidget or not public(widgets) or widgets==true
+        or not boss or opts.rank=="hide" or (opts.style~="classic" and opts.style~="modern")
+        or not valid(c) or not valid(icon) or get(c,"IsShown")~=true or get(icon,"IsShown")~=true
+        or not number(markerAlpha) or markerAlpha<=0 or not number(glyphAlpha) or glyphAlpha<=0
+        or field(c,"classificationAtlasElement")~="nameplates-icon-elite-gold"
+        or (actual~="nameplates-icon-elite-gold" and not existing) then
+        if state then self:ReleaseBossRank(plate,frame) end
+        return false
+    end
+    if not state then state={plate=plate,props={},textures={}};active[frame]=state end
+    if not claim(state.props,"rankBossAtlas",icon,"texture",{"atlas",BOSS_RANK_ATLAS}) then return false end
+    -- Same classification footprint as Elite/Rare; do not alter its holder.
+    if not knownGlyphProperty(state.props,"rankIconSize",icon,"size",{27,27},{20,20}) then
+        self:ReleaseBossRank(plate,frame);return false
+    end
+    return get(icon,"GetAtlas")==BOSS_RANK_ATLAS
+end
+local function resolvedRank(frame,opts,unit)
+    local rank=Style:RankFor(frame)
+    if not rank and UnitClassification and unit then
+        local ok,v=pcall(UnitClassification,unit)
+        if ok and public(v) and v=="worldboss" then rank=v end
+    end
+    if opts.rank=="hide" then rank=nil end
+    return rank
+end
+function Style:ApplyHealth(plate,frame,role,opts,unit,healthVisible)
+    if not valid(plate) or not valid(frame) or not public(opts) or type(opts)~="table" then return end
+    local state=healthArt[frame]
+    if state and (state.plate~=plate or healthPending[frame]) then
+        if not finish(frame,state,plate) then return end
+        state=nil
+    end
+    local style=opts.style
+    local only=get(frame,"IsShowOnlyName")
+    local okWidget,widgets=pcall(function() return frame.widgetsOnlyMode end)
+    -- A temporarily unreadable names-only result is not a request to remove
+    -- artwork. Leave an already-painted ordinary plate untouched;
+    -- an explicit native/hidden/widget state below still takes precedence.
+    if only==nil and opts._fdConfirmAssignment and state and state.plate==plate and state.role==role
+        and (style=="classic" or style=="modern")
+        and healthVisible~=false and state.drawStyle==style
+        and state.bar and state.bar==field(field(frame,"HealthBarsContainer"),"healthBar")
+        and okWidget and public(widgets) and widgets~=true
+        and opts._fdConfirmAssignment(frame,plate,role,unit) then return end
+    if only~=false or not okWidget or not public(widgets) or widgets==true or (style~="classic" and style~="modern") then
+        if state then finish(frame,state,plate) end
+        return
+    end
+    local holder=field(frame,"HealthBarsContainer")
+    local hp=field(holder,"healthBar")
+    if healthVisible==false or not valid(holder) or not valid(hp) then
+        if state then finish(frame,state,plate) end
+        return
+    end
+    if not state then state={plate=plate,props={},textures={}};healthArt[frame]=state end
+    state.role=role
+    local rank=resolvedRank(frame,opts,unit)
+    local confirm=opts._fdConfirmAssignment and state.drawStyle==style and state.bar==hp and opts._fdConfirmAssignment
+    local previousStyle=state.drawStyle
+    local previousFill=state.textures.hpFill
+    state.drawStyle=nil
+    local ok,result=pcall(paintHealth,state,frame,hp,holder,style,rank,0,confirm,unit)
+    if ok and result then
+        if opts._fdVisualOnly and previousStyle~=style then Style:HealthNote("combat health paint established") end
+        state.drawStyle=style
+        state.drawRank=rank
+    else
+        Style:HealthNote(ok and "health paint incomplete" or "health paint error")
+        -- Keep only the same verified artwork on the same enemy.
+        -- A changed fill, owner or style still requires normal cleanup.
+        if confirm and valid(hp) and previousFill and valid(previousFill.o) and previousFill==state.textures.hpFill
+            and not previousFill.uncertain and previousFill.o==get(hp,"GetStatusBarTexture")
+            and sameTexture(readTexture(previousFill.o,false),previousFill.last)
+            and confirm(frame,plate,role,unit) then
+            state.drawStyle=previousStyle
+            Style:HealthNote("verified health retained")
+        else finish(frame,state,plate) end
+    end
+end
+-- Nested frame/base rebuilds share one paint until the queued pass.
+-- Recheck the actual fill, mask, border and rank after every native write.
+function Style:EnsureHealth(plate,frame,role,opts,unit,healthVisible)
+    local skin=healthArt[frame]
+    if not skin and (not healthVisible or opts.style=="native") then return end
+    if opts._fdReuse and healthVisible and skin and skin.role==role and skin.drawStyle==opts.style
+        and skin.drawRank==resolvedRank(frame,opts,unit) and opts._fdConfirmAssignment
+        and opts._fdConfirmAssignment(frame,plate,role,unit)
+        and self:RefreshSelection(frame,plate,nil,true) then return end
+    self:ApplyHealth(plate,frame,role,opts,unit,healthVisible)
+end
+
+function Style:FirstLevel(plate,frame,role,opts,unit)
+    local skin=healthArt[frame]
+    if not skin or skin.plate~=plate or healthPending[frame] or skin.drawStyle~=opts.style
+        or skin.role~=role or not valid(skin.bar) or pending[frame] then return end
+    local state=active[frame]
+    if state and state.plate~=plate then return end
+    local level=nativeLevel(frame,opts,true,unit)
+    if not level then return end
+    if not state then state={plate=plate,role=role,props={},textures={}};active[frame]=state end
+    local ok,painted=pcall(paintLevel,state,level,opts.style,opts,skin.bar)
+    if not ok or not painted then
+        if not restoreSkin(state,"level") then pending[frame]=state end
+    end
+end
+
 function Style:Apply(plate,frame,role,opts,unit,healthVisible)
     if not valid(plate) or not valid(frame) or not public(opts) or type(opts)~="table" then return end
+    -- Delegate geometry even for Native artwork; master switch remains in the
+    -- runtime. Native style does not discard the independent size settings.
+    if not opts._fdVisualOnly then layout("Apply",plate,frame,role,opts,healthVisible) end
+    self:EnsureHealth(plate,frame,role,opts,unit,healthVisible)
     local state=active[frame]
     if state and (state.plate~=plate or pending[frame]) then
         if not finish(frame,state,plate) then return end
         state=nil
     end
-    -- Delegate geometry even for Native artwork; master switch remains in the
-    -- runtime. Native style does not discard the independent size settings.
-    layout("Apply",plate,frame,role,opts,healthVisible)
     local style=opts.style
     local only=get(frame,"IsShowOnlyName")
     local okWidget,widgets=pcall(function() return frame.widgetsOnlyMode end)
@@ -829,15 +1118,10 @@ function Style:Apply(plate,frame,role,opts,unit,healthVisible)
         if state and not finish(frame,state,plate) then pending[frame]=state end
         return
     end
-    local holder,container=field(frame,"HealthBarsContainer"),field(frame,"CastBarsContainer")
-    local hp,cast=field(holder,"healthBar"),field(container,"castBar")
+    local container=field(frame,"CastBarsContainer")
+    local cast=field(container,"castBar")
     if not state then state={plate=plate,props={},textures={}};active[frame]=state end
-    local rank=self:RankFor(frame)
-    if not rank and UnitClassification and unit then
-        local ok,v=pcall(UnitClassification,unit)
-        if ok and public(v) and v=="worldboss" then rank=v end
-    end
-    if opts.rank=="hide" then rank=nil end
+    local rank=resolvedRank(frame,opts,unit)
     -- Rank carries optional independent art: a denied icon operation must
     -- never cancel the health, name, cast or level badge update.
     pcall(paintRankIcon,state,frame,rank~=nil)
@@ -845,16 +1129,13 @@ function Style:Apply(plate,frame,role,opts,unit,healthVisible)
         if restoreSkin(state,prefix) then return true end
         pending[frame]=state;return false
     end
-    local health=healthVisible~=false and valid(holder) and valid(hp)
+    local skin=healthArt[frame]
+    local health=skin and not healthPending[frame] and skin.drawStyle==style and skin.bar~=nil
     state.role=role
     local level,reason=nativeLevel(frame,opts,health,unit)
     state.levelStatus=reason
-    if health then
-        local ok,result=pcall(paintHealth,state,frame,hp,holder,style,rank,0)
-        if (not ok or not result) and not undo("hp") then return end
-    elseif not undo("hp") then return end
-    if level and state.bar then
-        local ok,result,details=pcall(paintLevel,state,level,style,opts)
+    if level and health then
+        local ok,result,details=pcall(paintLevel,state,level,style,opts,skin.bar)
         state.levelStatus=ok and details or "native level art operation unavailable"
         if (not ok or not result) and not undo("level") then return end
     elseif not undo("level") then return end

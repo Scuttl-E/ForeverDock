@@ -7,7 +7,6 @@ local panelWidth, sidebarWidth, scrollGutter = 436, 190, 30
 local contentWidth = 520
 local windowWidth = sidebarWidth + contentWidth + scrollGutter
 local pageOffset = 43
-local ivory = { 0.94, 0.88, 0.75 }
 local gold = { 0.88, 0.75, 0.52 }
 local panel, panelHeight, settings, anchorRect, currentLayout
 local panelDragging
@@ -254,7 +253,6 @@ end
 
 function UI.SetSwitch(button,on)
     local thumb=button.menuThumb
-    if not thumb then return Dock.Theme.SetSwitch(button,on) end
     thumb:ClearAllPoints()
     thumb:SetPoint(on and "RIGHT" or "LEFT",button,on and "RIGHT" or "LEFT",on and -4 or 4,0)
     if on then thumb:SetColorTexture(.93,.72,.47) else thumb:SetColorTexture(.42,.34,.32) end
@@ -1098,7 +1096,7 @@ function Options.BuildFonts(page)
         menu="ForeverDock options, buttons and menu labels.",
         ui="Main font for Blizzard windows. The settings below follow this choice unless you override them. Game leaves the existing font alone.",
         units="Blizzard player, target, focus and pet names and shared health and power text. Does not style floating nameplates.",
-        plates="Shared font and effects for overhead nameplates managed by the Nameplates component. Plain world names and targeted unit frames are separate.",
+        plates="Nameplate font face, including supported shared WoW fonts in dungeons and raids. Effects apply to ordinary accessible nameplates; protected nameplates keep native effects. Plain world names and targeted unit frames are separate.",
         world="Plain world names when no nameplate is shown. Minimum name size is a native WoW accessibility setting. Typography effects are shared experimental choices with floating combat text.",
         combat="Damage and healing numbers that float over the world. Typography effects are shared experimental choices with overhead names.",
         objective="The expanded list of tracked quests and objectives. The dock quest panel is separate.",
@@ -1730,7 +1728,7 @@ function Options.BuildFonts(page)
         shareRow:ClearAllPoints()
         Place(shareRow, page, 0, y + 5, 436, 30)
         y = y + 42
-        plateDescription:SetText(Dock.NameplateSettings and not Dock.NameplateSettings:Enabled(settings) and "Nameplates are off. Your choices stay saved until you enable the component." or "Shared by all overhead nameplates. Plain world names are separate.")
+        plateDescription:SetText(Dock.NameplateSettings and not Dock.NameplateSettings:Enabled(settings) and "Nameplates are off. Your choices stay saved until you enable the component." or "Font face applies wherever supported; protected plates keep native effects. Plain world names are separate.")
         local plateY = placeRow(plateFont, nameplates, 68)
         plateLink:ClearAllPoints()
         Place(plateLink,nameplates,185,plateY+2,237,22)
@@ -2010,7 +2008,7 @@ local function BuildPartyPage(page)
     end
     Label(page, "WoW can withhold distances in raids, battlegrounds and dungeons. Badges return when at least one distance is available. Turn this off to keep names and status visible.", 14, 470, 408):SetHeight(52)
     Divider(page, 533)
-    Label(page, "Blizzard raid frames", 14, 544, 390, "GameFontNormal")
+    Label(page, "Raid-style party and raid frames", 14, 544, 390, "GameFontNormal")
     if not compass:HasRaidBuffs() then
         Label(page, "No tracked individual buffs for this class. Nearby group effects are excluded.", 14, 574, 408):SetHeight(46)
         return 630
@@ -2021,7 +2019,7 @@ local function BuildPartyPage(page)
         compass:RefreshTheme()
         Options:Refresh(settings)
     end)
-    Label(page, "Your buffs appear at bottom right, one position per type. Empty slots mean no visible cast from you. WoW may restrict buff data. Works with the tracker off.", 14, 605, 408):SetHeight(52)
+    Label(page, "Your class buffs appear at bottom right on WoW's raid-style frames, even with the party tracker off. Only buffs WoW lets you see are shown.", 14, 605, 408):SetHeight(52)
     return 666
 end
 
@@ -3939,12 +3937,14 @@ function Options.BuildNameplates(page,header)
         if layout and layout.AuraDirection then return layout.AuraDirection(pos,kind) end
         return pos=="native" and (kind=="buff" and "left" or "above") or pos
     end
+    local splitAxis={buffX=true,buffY=true,debuffX=true,debuffY=true}
     effectiveNow=function(key)
+        if splitAxis[key] and not separateAuras() or (key=="auraX" or key=="auraY") and separateAuras() then return false end
         if scope=="friendlyPlayer" and inspectCVar and inspectCVar("nameplateShowOnlyNameForFriendlyPlayerUnits")==true then
-            if key=="width" or key=="height" or key=="offsetX" or key=="offsetY" or key=="healthOpacity" or key=="castScale" or key=="auraScale" or key=="auraMode" or key=="buffPosition" or key=="debuffPosition" or key=="auraPosition" or key=="auraVisibility" or key=="auraX" or key=="auraY" or key=="auraOrder" or key=="namePosition" or key=="nameAlign" or key=="nameX" or key=="nameY" then return false end
+            if key=="width" or key=="height" or key=="offsetX" or key=="offsetY" or key=="healthOpacity" or key=="castScale" or key=="auraScale" or key=="auraMode" or key=="buffPosition" or key=="debuffPosition" or key=="auraPosition" or key=="auraVisibility" or key=="auraX" or key=="auraY" or splitAxis[key] or key=="auraOrder" or key=="namePosition" or key=="nameAlign" or key=="nameX" or key=="nameY" then return false end
         end
         if (key=="width" or key=="height" or key=="healthOpacity") and S:Get(settings,scope,"health")=="hide" then return false end
-        if (key=="auraMode" or key=="buffPosition" or key=="debuffPosition" or key=="auraPosition" or key=="auraX" or key=="auraY" or key=="auraOrder") and S:Get(settings,scope,"auraVisibility")=="hide" then return false end
+        if (key=="auraMode" or key=="buffPosition" or key=="debuffPosition" or key=="auraPosition" or key=="auraX" or key=="auraY" or splitAxis[key] or key=="auraOrder") and S:Get(settings,scope,"auraVisibility")=="hide" then return false end
         if key=="auraPosition" and separateAuras() then return false end
         if (key=="buffPosition" or key=="debuffPosition") and not separateAuras() then return false end
         if key=="auraOrder" and auraDirection("buff")~=auraDirection("debuff") then return false end
@@ -4001,30 +4001,33 @@ function Options.BuildNameplates(page,header)
     local lookHint=tipLabel(bodies.look,"",14,0,408,32)
     local sizeHint=tipLabel(bodies.size,"",14,121,408,50)
     number("indicators",0,"markerScale","Raid marker size",50,150,"%",5,"Scales an existing native raid marker. Does not create a marker.")
-    enum("indicators",30,"rank","Classification",{{"native","Show when available"},{"hide","Hidden"}},"Controls the native elite or rare marker. Boss skulls follow Level display.")
+    enum("indicators",30,"rank","Classification",{{"native","Show when available"},{"hide","Hidden"}},"Controls the native elite or rare marker. Classic and Modern show a boss skull in this slot instead of repeating an unknown level. When unavailable, the skull follows Level display.")
     number("indicators",60,"castScale","Cast bar height",50,150,"%",5,"Scales native cast bar height, where available.")
     enum("indicators",90,"auraVisibility","Buffs & debuffs",{{"native","WoW visibility"},{"hide","Hidden"}},
         "Hide ordinary buffs and debuffs for this type. Control and loss-of-control indicators remain native.")
     enum("indicators",120,"auraMode","Aura layout",{{"together","Shared preset"},{"separate","Separate presets"}},
-        "Use one preset or give each aura group its own preset. WoW positions keep buffs left and debuffs above; other shared presets group them. Crowd-control indicators remain native.")
+        "Use one preset and offset, or position buffs and debuffs independently. Separate offsets start at the shared values. WoW positions keep buffs left and debuffs above; other shared presets group them. Crowd-control indicators remain native.")
     local auraPositions={{"native","WoW position"},{"above","Above plate"},{"below","Below plate"},{"left","Left of plate"},{"right","Right of plate"}}
     local sharedPositions={{"native","WoW positions"},{"above","Above plate"},{"below","Below plate"},{"left","Left of plate"},{"right","Right of plate"}}
-    enum("indicators",150,"auraPosition","Aura position",sharedPositions,
-        "One position for both ordinary groups. WoW positions keep the native split.").when=function() return not separateAuras() end
-    enum("indicators",150,"buffPosition","Buff position",auraPositions,
-        "Position beneficial auras independently of debuffs.").when=separateAuras
-    enum("indicators",180,"debuffPosition","Debuff position",auraPositions,
-        "Position harmful auras independently of buffs.").when=separateAuras
-    local function auraOffsets()
-        local host=row("indicators",150,"Aura offset (px)")
+    local function auraOffsets(prefix,label,when,what)
+        local host,r=row("indicators",150,label)
+        r.when=when
         Label(host,"X",164,2,18)
         Label(host,"Y",296,2,18)
-        addCounter("indicators",host,184,104,"auraX",-64,64,"signed",1,
-            "Shared horizontal adjustment for both ordinary groups after automatic clearance. Positive moves right; negative moves left.")
-        addCounter("indicators",host,316,106,"auraY",-64,64,"signed",1,
-            "Shared vertical adjustment for both ordinary groups after automatic clearance. Positive moves up; negative moves down.")
+        addCounter("indicators",host,184,104,prefix.."X",-64,64,"signed",1,
+            "Move "..what.." right (+) or left (-) from the preset position.")
+        addCounter("indicators",host,316,106,prefix.."Y",-64,64,"signed",1,
+            "Move "..what.." up (+) or down (-) from the preset position.")
     end
-    auraOffsets()
+    enum("indicators",150,"auraPosition","Aura position",sharedPositions,
+        "One position for both ordinary groups. WoW positions keep the native split.").when=function() return not separateAuras() end
+    auraOffsets("aura","Aura offset (px)",function() return not separateAuras() end,"both aura groups")
+    enum("indicators",150,"buffPosition","Buff position",auraPositions,
+        "Position beneficial auras independently of debuffs.").when=separateAuras
+    auraOffsets("buff","Buff offset (px)",separateAuras,"only buffs")
+    enum("indicators",180,"debuffPosition","Debuff position",auraPositions,
+        "Position harmful auras independently of buffs.").when=separateAuras
+    auraOffsets("debuff","Debuff offset (px)",separateAuras,"only debuffs")
     enum("indicators",180,"auraOrder","Aura order",{{"auto","Automatic"},{"debuff","Debuffs first"},{"buff","Buffs first"}},
         "Choose which ordinary aura group is closest to the plate when both groups use the same side. Separate sides have no shared order.")
     number("indicators",210,"auraScale","Aura size",50,150,"%",5,"Scales the native aura display, where available.")
@@ -4091,6 +4094,42 @@ function Options.BuildNameplates(page,header)
             if ok then Options:Close() end
         end
     end)
+    local services=section(page)
+    local serviceLabel=Label(services,"NPC service icons",14,0,330)
+    local serviceToggle=Switch(services,364,0,function()
+        if not pageOpen() or not Dock:CanEditFloatingOpacity() then return end
+        Dock:SetNpcServiceIcons(settings.npcServiceIcons~=true)
+        refresh()
+    end)
+    UI.Tip(serviceToggle,"NPC service icons","Shows one icon above each identified NPC name, including hostile NPCs. The icon describes a role, not whether you can interact. QuestieDB improves coverage.")
+    local serviceHint=tipLabel(services,"Applies to all NPC types. Without QuestieDB, only some English service titles are recognised.",14,0,408,32)
+    local function layoutServices(y,editable)
+        local serviceH=measured(serviceLabel,23)
+        placeRow(serviceLabel,services,14,0,330,serviceH)
+        placeRow(serviceToggle,services,364,(serviceH-23)/2,58,23)
+        UI.SetSwitch(serviceToggle,settings.npcServiceIcons==true)
+        serviceToggle:SetEnabled(editable or (settings.npcServiceIcons==true and Dock:CanEditFloatingOpacity()))
+        local hintH=measured(serviceHint,32)
+        placeRow(serviceHint,services,14,serviceH+4,408,hintH)
+        placeRow(services,page,0,y+8,436,serviceH+4+hintH)
+        return y+12+serviceH+hintH
+    end
+    local instancePanel=section(page)
+    local instanceNames=Dock.Nameplates and Dock.Nameplates.InstanceFriendlyNames
+    local instanceLabel=Label(instancePanel,"Names only in dungeons & raids",14,0,330)
+    instanceLabel:SetWordWrap(true)
+    local instanceToggle=Switch(instancePanel,364,0,function()
+        if not pageOpen() or not Dock:CanEditFloatingOpacity() then return end
+        local on=settings.instanceFriendlyNamesOnly==true
+        if not on and not canEdit() then return end
+        Dock:SetInstanceFriendlyNamesOnly(not on)
+        refresh()
+    end)
+    UI.Tip(instanceToggle,"Names only in dungeons & raids","Uses WoW's native names-only mode for friendly players in dungeons and raids, hiding health bars and any native plate details WoW omits in that mode. Your previous WoW setting returns when you leave. Turn off WoW's global names-only mode outside instances if you want normal styled health bars there.")
+    local instanceStatus=tipLabel(instancePanel,"",14,0,408,24)
+    function Options.RefreshInstanceNamesOnly()
+        if pageOpen() and refresh then refresh() end
+    end
     refresh=function()
         local ok,why=available()
         local enabled=S:Enabled(settings);local editable=enabled and ok and Dock:CanEditFloatingOpacity()
@@ -4120,7 +4159,7 @@ function Options.BuildNameplates(page,header)
         pages.nameplates.headerHeight=tabY+28
         header:SetHeight(pages.nameplates.headerHeight)
         local names={healthOpacity="Health opacity",level="Level display",levelBadge="Level badge",namePosition="Name position",nameAlign="Name alignment",nameX="Name X offset",nameY="Name Y offset",
-            width="Bar width",height="Bar height",offsetX="Plate horizontal",offsetY="Plate vertical",castScale="Cast height",markerScale="Raid marker",auraScale="Aura size",auraVisibility="Buffs & debuffs",auraMode="Aura layout",auraPosition="Aura position",buffPosition="Buff position",debuffPosition="Debuff position",auraX="Aura X offset",auraY="Aura Y offset",auraOrder="Aura order"}
+            width="Bar width",height="Bar height",offsetX="Plate horizontal",offsetY="Plate vertical",castScale="Cast height",markerScale="Raid marker",auraScale="Aura size",auraVisibility="Buffs & debuffs",auraMode="Aura layout",auraPosition="Aura position",buffPosition="Buff position",debuffPosition="Debuff position",auraX="Aura X offset",auraY="Aura Y offset",buffX="Buff X offset",buffY="Buff Y offset",debuffX="Debuff X offset",debuffY="Debuff Y offset",auraOrder="Aura order"}
         local function liveNotice(keys)
             local out={}
             for _,key in ipairs(keys) do
@@ -4141,7 +4180,7 @@ function Options.BuildNameplates(page,header)
                 or (not effectiveNow("width") and "Health visuals are hidden. Plate offsets move content, not the world anchor.")
                 or sample.fdLimitHint or "Offsets move content within the area WoW provides; they do not move the world anchor.")
         else
-            hint:SetText(liveNotice({"castScale","markerScale","auraVisibility","auraMode","auraPosition","buffPosition","debuffPosition","auraX","auraY","auraOrder","auraScale"})
+            hint:SetText(liveNotice({"castScale","markerScale","auraVisibility","auraMode","auraPosition","buffPosition","debuffPosition","auraX","auraY","buffX","buffY","debuffX","debuffY","auraOrder","auraScale"})
                 or "WoW determines which markers, casts and auras are available.")
         end
         local hintH=measured(hint,32)
@@ -4173,6 +4212,24 @@ function Options.BuildNameplates(page,header)
             nativeLink:SetEnabled(not InCombatLockdown() and Settings and Settings.OpenToCategory and Settings.NAMEPLATE_OPTIONS_CATEGORY_ID~=nil)
             y=y+gameH
         end
+        y=layoutServices(y,editable)
+        local labelH=measured(instanceLabel,23)
+        local on=settings.instanceFriendlyNamesOnly==true
+        placeRow(instanceLabel,instancePanel,14,0,330,labelH)
+        placeRow(instanceToggle,instancePanel,364,(labelH-23)/2,58,23)
+        UI.SetSwitch(instanceToggle,on)
+        instanceToggle:SetEnabled(Dock:CanEditFloatingOpacity() and (on or editable))
+        local status=instanceNames and instanceNames.status
+        instanceStatus:SetShown(status~=nil)
+        local ih=labelH+4
+        if status then
+            instanceStatus:SetText(status)
+            local sh=measured(instanceStatus,23)
+            placeRow(instanceStatus,instancePanel,14,ih,408,sh)
+            ih=ih+sh+4
+        end
+        placeRow(instancePanel,page,0,y+8,436,ih)
+        y=y+8+ih
         pages.nameplates.height=y+8
         if activePage=="nameplates" and ruleEditor and ruleEditor.height then UpdatePanelSize() end
     end
@@ -4181,6 +4238,12 @@ function Options.BuildNameplates(page,header)
     page:RegisterEvent("NAME_PLATE_UNIT_ADDED")
     page:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
     page:RegisterEvent("PLAYER_TARGET_CHANGED")
+    do
+        page:RegisterEvent("PLAYER_ENTERING_WORLD")
+        page:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+        page:RegisterEvent("PLAYER_REGEN_ENABLED")
+        page:RegisterEvent("PLAYER_REGEN_DISABLED")
+    end
     local pageRefreshPending,statusRefreshPending=false,false
     function Options.NameplateLayoutStatusChanged()
         if not pageOpen() or statusRefreshPending then return end
@@ -4196,7 +4259,8 @@ function Options.BuildNameplates(page,header)
     page:SetScript("OnEvent",function(_,event,key)
         if not pageOpen() then return end
         if event=="CVAR_UPDATE" and ((issecretvalue and issecretvalue(key)) or type(key)~="string" or key:lower():sub(1,9)~="nameplate") then return end
-        if event=="NAME_PLATE_UNIT_ADDED" or event=="NAME_PLATE_UNIT_REMOVED" or event=="PLAYER_TARGET_CHANGED" then
+        local trialEvent=(event=="PLAYER_ENTERING_WORLD" or event=="ZONE_CHANGED_NEW_AREA" or event=="PLAYER_REGEN_ENABLED" or event=="PLAYER_REGEN_DISABLED" or event=="ADDON_LOADED")
+        if trialEvent or event=="NAME_PLATE_UNIT_ADDED" or event=="NAME_PLATE_UNIT_REMOVED" or event=="PLAYER_TARGET_CHANGED" then
             -- Read status after native layout/ownership callbacks, not on every frame.
             if pageRefreshPending then return end
             pageRefreshPending=true

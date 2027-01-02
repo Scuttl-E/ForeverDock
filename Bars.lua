@@ -333,10 +333,6 @@ function Bars:ApplyVisibility(appearance)
     return true
 end
 
-function Bars:GetEditingRole()
-    return editingRole
-end
-
 function Bars:SetEditingRole(role)
     if role and (InCombatLockdown() or not self:GetCombatContainer(role)) then return false end
     if editingRole == role then return true end
